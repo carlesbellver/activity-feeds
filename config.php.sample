@@ -1,0 +1,22 @@
+<?php
+declare(strict_types=1);
+
+/**
+ * Application configuration.
+ *
+ * Keep this file out of version control if you add secrets later. Apache access
+ * to this file is blocked by .htaccess, but PHP can still include it.
+ */
+const APP_NAME = 'Small Web App';
+const SIGNUP_ENABLED = true;
+
+// User directories are created directly below this application's directory.
+const USER_ROOT = __DIR__;
+const LOG_DIR = __DIR__ . '/logs';
+
+// password_hash() safely handles salts and algorithm parameters for us.
+const PASSWORD_ALGORITHM = PASSWORD_DEFAULT;
+const MIN_PASSWORD_LENGTH = 12;
+// PASSWORD_DEFAULT currently uses bcrypt, which reads at most 72 bytes.
+const MAX_PASSWORD_LENGTH = 72;
+

@@ -1,0 +1,487 @@
+<?php
+declare(strict_types=1);
+
+require_once __DIR__ . '/config.php';
+
+if (PHP_VERSION_ID < 80500) {
+    http_response_code(500);
+    exit('PHP 8.5 or newer is required.');
+}
+
+error_reporting(E_ALL);
+ini_set('display_errors', '0');
+ini_set('log_errors', '1');
+ini_set('error_log', LOG_DIR . '/php-error.log');
+ini_set('session.use_strict_mode', '1');
+ini_set('session.use_only_cookies', '1');
+$cookiePath = rtrim(str_replace('\\', '/', dirname($_SERVER['SCRIPT_NAME'] ?? '/')), '/') . '/';
+session_name('SmallApp' . substr(hash('sha256', __DIR__), 0, 12));
+session_set_cookie_params([
+    'lifetime' => 0,
+    // Scope the cookie to this app so several copies can share one domain.
+    'path' => $cookiePath,
+    'secure' => !empty($_SERVER['HTTPS']) && $_SERVER['HTTPS'] !== 'off',
+    'httponly' => true,
+    'samesite' => 'Lax',
+]);
+session_start();
+
+$cspNonce = base64_encode(random_bytes(18));
+header('Cache-Control: no-store, private');
+header(
+    "Content-Security-Policy: default-src 'self'; base-uri 'self'; form-action 'self'; "
+    . "frame-ancestors 'none'; object-src 'none'; script-src 'nonce-{$cspNonce}'; style-src 'self'"
+);
+
+const PASSWORD_FILE = '.password_hash';
+// Valid cost-12 bcrypt hash used to make unknown-user logins take comparable time.
+const DUMMY_PASSWORD_HASH = '$2y$12$4Umg0rCJwMswRw/l.SwHvuQV01coP0eWmGzd61QH2RvAOMANUBGC.';
+const USER_ACCESS_FILE = "<IfModule mod_authz_core.c>\nRequire all denied\n</IfModule>\n<IfModule !mod_authz_core.c>\nOrder allow,deny\nDeny from all\n</IfModule>\n";
+const RESERVED_USERNAMES = [
+    'logs', 'index.php', 'config.php', 'style.css', 'readme.md',
+];
+
+function redirect(string $view = ''): void
+{
+    $location = 'index.php' . ($view === '' ? '' : '?view=' . rawurlencode($view));
+    header('Location: ' . $location, true, 303);
+    exit;
+}
+
+function escape(string $value): string
+{
+    return htmlspecialchars($value, ENT_QUOTES | ENT_SUBSTITUTE, 'UTF-8');
+}
+
+function csrfToken(): string
+{
+    if (!isset($_SESSION['csrf_token'])) {
+        $_SESSION['csrf_token'] = bin2hex(random_bytes(32));
+    }
+
+    return $_SESSION['csrf_token'];
+}
+
+function validCsrfToken(mixed $token): bool
+{
+    return is_string($token) && hash_equals(csrfToken(), $token);
+}
+
+function usernameError(string $username): ?string
+{
+    if (!preg_match('/\A[a-zA-Z][a-zA-Z0-9_-]{2,31}\z/', $username)) {
+        return 'Use 3–32 characters: start with a letter, then use letters, numbers, hyphens, or underscores.';
+    }
+
+    if (in_array(strtolower($username), RESERVED_USERNAMES, true)) {
+        return 'That username is reserved.';
+    }
+
+    return null;
+}
+
+function userDirectory(string $username): string
+{
+    // usernameError() prevents slashes, dots, and traversal sequences.
+    return USER_ROOT . DIRECTORY_SEPARATOR . strtolower($username);
+}
+
+function recordEvent(string $event, string $username): void
+{
+    if (!is_dir(LOG_DIR) && !@mkdir(LOG_DIR, 0750, true) && !is_dir(LOG_DIR)) {
+        return;
+    }
+
+    $entry = sprintf(
+        "%s\t%s\t%s\t%s\n",
+        gmdate('c'),
+        preg_replace('/[^a-z_]/', '', $event),
+        strtolower($username),
+        $_SERVER['REMOTE_ADDR'] ?? 'unknown'
+    );
+    @file_put_contents(LOG_DIR . '/auth.log', $entry, FILE_APPEND | LOCK_EX);
+}
+
+function flash(string $type, string $message): void
+{
+    $_SESSION['flash'] = ['type' => $type, 'message' => $message];
+}
+
+$view = isset($_SESSION['username']) ? 'home' : 'login';
+$requestedView = $_GET['view'] ?? null;
+if ($requestedView === 'settings' && isset($_SESSION['username'])) {
+    $view = 'settings';
+} elseif ($requestedView === 'signup' && SIGNUP_ENABLED && !isset($_SESSION['username'])) {
+    $view = 'signup';
+} elseif ($requestedView === 'login' && !isset($_SESSION['username'])) {
+    $view = 'login';
+}
+
+$fieldErrors = [];
+$oldUsername = '';
+
+if ($_SERVER['REQUEST_METHOD'] === 'POST') {
+    if (!validCsrfToken($_POST['csrf_token'] ?? null)) {
+        http_response_code(400);
+        $fieldErrors['form'] = 'This form expired. Refresh the page and try again.';
+    } else {
+        $action = $_POST['action'] ?? '';
+
+        if ($action === 'logout') {
+            $_SESSION = [];
+            if (ini_get('session.use_cookies')) {
+                $params = session_get_cookie_params();
+                setcookie(session_name(), '', [
+                    'expires' => time() - 42000,
+                    'path' => $params['path'],
+                    'domain' => $params['domain'],
+                    'secure' => $params['secure'],
+                    'httponly' => $params['httponly'],
+                    'samesite' => $params['samesite'],
+                ]);
+            }
+            session_destroy();
+            redirect();
+        }
+
+        if ($action === 'change_password' && isset($_SESSION['username'])) {
+            $view = 'settings';
+            $username = (string) $_SESSION['username'];
+            $currentPassword = (string) ($_POST['current_password'] ?? '');
+            $newPassword = (string) ($_POST['new_password'] ?? '');
+            $confirmPassword = (string) ($_POST['confirm_password'] ?? '');
+            $storedHash = @file_get_contents(userDirectory($username) . '/' . PASSWORD_FILE);
+
+            if (!is_string($storedHash) || str_contains($currentPassword, "\0")
+                || !password_verify($currentPassword, trim($storedHash))) {
+                $fieldErrors['current_password'] = 'Your current password is incorrect.';
+            }
+
+            $newPasswordLength = strlen($newPassword);
+            if (str_contains($newPassword, "\0")) {
+                $fieldErrors['new_password'] = 'The password cannot contain a null byte.';
+            } elseif ($newPasswordLength < MIN_PASSWORD_LENGTH || $newPasswordLength > MAX_PASSWORD_LENGTH) {
+                $fieldErrors['new_password'] = 'Use a password between ' . MIN_PASSWORD_LENGTH . ' and ' . MAX_PASSWORD_LENGTH . ' bytes.';
+            } elseif ($newPassword === $currentPassword) {
+                $fieldErrors['new_password'] = 'Choose a password different from your current password.';
+            }
+
+            if (!hash_equals($newPassword, $confirmPassword)) {
+                $fieldErrors['confirm_password'] = 'The new passwords do not match.';
+            }
+
+            if ($fieldErrors === []) {
+                $temporaryPasswordFile = null;
+                try {
+                    $newHash = password_hash($newPassword, PASSWORD_ALGORITHM);
+                    $passwordFile = userDirectory($username) . '/' . PASSWORD_FILE;
+                    $temporaryPasswordFile = userDirectory($username) . '/.password_hash.' . bin2hex(random_bytes(8)) . '.tmp';
+                    $stored = file_put_contents($temporaryPasswordFile, $newHash . "\n", LOCK_EX) !== false;
+                    if ($stored) {
+                        @chmod($temporaryPasswordFile, 0640);
+                        $stored = @rename($temporaryPasswordFile, $passwordFile);
+                    }
+                } catch (Throwable $exception) {
+                    $stored = false;
+                    error_log('Password change failed: ' . $exception->getMessage());
+                }
+                if (is_string($temporaryPasswordFile) && is_file($temporaryPasswordFile)) {
+                    @unlink($temporaryPasswordFile);
+                }
+
+                if ($stored) {
+                    session_regenerate_id(true);
+                    unset($_SESSION['csrf_token']);
+                    recordEvent('password_changed', $username);
+                    flash('success', 'Your password has been changed.');
+                    redirect('settings');
+                }
+
+                $fieldErrors['form'] = 'Your password could not be changed. Please try again.';
+                recordEvent('password_change_error', $username);
+            }
+        }
+
+        $oldUsername = trim((string) ($_POST['username'] ?? ''));
+        $password = (string) ($_POST['password'] ?? '');
+
+        if ($action === 'change_password') {
+            // The signed-in password change was handled above. Ignore unauthenticated attempts.
+        } elseif ($action === 'signup' && SIGNUP_ENABLED) {
+            $view = 'signup';
+            $usernameProblem = usernameError($oldUsername);
+            if ($usernameProblem !== null) {
+                $fieldErrors['username'] = $usernameProblem;
+            }
+            $passwordLength = strlen($password);
+            if (str_contains($password, "\0")) {
+                $fieldErrors['password'] = 'The password cannot contain a null byte.';
+            } elseif ($passwordLength < MIN_PASSWORD_LENGTH || $passwordLength > MAX_PASSWORD_LENGTH) {
+                $fieldErrors['password'] = 'Use a password between ' . MIN_PASSWORD_LENGTH . ' and ' . MAX_PASSWORD_LENGTH . ' bytes.';
+            }
+
+            if ($fieldErrors === []) {
+                $directory = userDirectory($oldUsername);
+                // mkdir is our atomic uniqueness check, preventing signup races.
+                if (!@mkdir($directory, 0750)) {
+                    $fieldErrors['username'] = 'That username is already in use.';
+                } else {
+                    try {
+                        $hash = password_hash($password, PASSWORD_ALGORITHM);
+                    } catch (Throwable $exception) {
+                        $hash = null;
+                        error_log('Password hashing failed: ' . $exception->getMessage());
+                    }
+                    $accessFile = $directory . '/.htaccess';
+                    $passwordFile = $directory . '/' . PASSWORD_FILE;
+                    $accessProtected = file_put_contents($accessFile, USER_ACCESS_FILE, LOCK_EX) !== false;
+                    $stored = $accessProtected && $hash !== null
+                        && file_put_contents($passwordFile, $hash . "\n", LOCK_EX) !== false;
+
+                    if (!$stored) {
+                        @unlink($passwordFile);
+                        @unlink($accessFile);
+                        @rmdir($directory);
+                        $fieldErrors['form'] = 'The account could not be created. Please try again.';
+                        recordEvent('signup_error', $oldUsername);
+                    } else {
+                        @chmod($passwordFile, 0640);
+                        @chmod($accessFile, 0640);
+                        recordEvent('signup_success', $oldUsername);
+                        flash('success', 'Account created. You can now sign in.');
+                        redirect('login');
+                    }
+                }
+            }
+        } elseif ($action === 'login') {
+            $view = 'login';
+            $validUsername = usernameError($oldUsername) === null;
+            $hash = false;
+            if ($validUsername) {
+                $hash = @file_get_contents(userDirectory($oldUsername) . '/' . PASSWORD_FILE);
+            }
+
+            $candidateHash = is_string($hash) ? trim($hash) : DUMMY_PASSWORD_HASH;
+            $passwordMatches = !str_contains($password, "\0") && password_verify($password, $candidateHash);
+
+            if (is_string($hash) && $passwordMatches) {
+                if (password_needs_rehash($candidateHash, PASSWORD_ALGORITHM)) {
+                    try {
+                        $newHash = password_hash($password, PASSWORD_ALGORITHM);
+                        $passwordFile = userDirectory($oldUsername) . '/' . PASSWORD_FILE;
+                        if (file_put_contents($passwordFile, $newHash . "\n", LOCK_EX) !== false) {
+                            @chmod($passwordFile, 0640);
+                        }
+                    } catch (Throwable $exception) {
+                        // A rehash failure should not reject otherwise valid credentials.
+                        error_log('Password rehash failed: ' . $exception->getMessage());
+                    }
+                }
+                session_regenerate_id(true);
+                $_SESSION['username'] = strtolower($oldUsername);
+                unset($_SESSION['csrf_token']);
+                recordEvent('login_success', $oldUsername);
+                redirect();
+            }
+
+            // A generic message avoids revealing whether an account exists.
+            $fieldErrors['form'] = 'The username or password is incorrect.';
+            recordEvent('login_failure', $validUsername ? $oldUsername : 'invalid');
+        } elseif ($action === 'signup') {
+            $view = 'login';
+            $fieldErrors['form'] = 'New account registration is currently closed.';
+        }
+    }
+}
+
+$flash = $_SESSION['flash'] ?? null;
+unset($_SESSION['flash']);
+$title = match ($view) {
+    'signup' => 'Create account',
+    'settings' => 'Settings',
+    'home' => 'Your workspace',
+    default => 'Welcome back',
+};
+?>
+<!doctype html>
+<html lang="en">
+<head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <meta name="color-scheme" content="light">
+    <title><?= escape($title) ?> · <?= escape(APP_NAME) ?></title>
+    <link rel="stylesheet" href="style.css">
+</head>
+<body>
+<header class="header">
+    <a class="brand" href="index.php" id="app-name" aria-label="<?= escape(APP_NAME) ?> home">
+            <span class="brand-mark" aria-hidden="true">S</span>
+            <span><?= escape(APP_NAME) ?></span>
+    </a>
+    <?php if (isset($_SESSION['username'])): ?>
+        <details class="profile-menu">
+            <summary>
+                <span class="profile-avatar" aria-hidden="true"><?= escape(strtoupper(substr((string) $_SESSION['username'], 0, 1))) ?></span>
+                <span><?= escape((string) $_SESSION['username']) ?></span>
+                <span class="menu-caret" aria-hidden="true">▾</span>
+            </summary>
+            <div class="profile-popover">
+                <a href="index.php?view=settings">Settings...</a>
+                <form method="post">
+                    <input type="hidden" name="csrf_token" value="<?= escape(csrfToken()) ?>">
+                    <input type="hidden" name="action" value="logout">
+                    <button type="submit">Logout</button>
+                </form>
+            </div>
+        </details>
+    <?php endif; ?>
+</header>
+
+<main class="shell">
+    <section class="panel">
+        <div class="card">
+            <?php if ($view === 'home'): ?>
+                <p class="eyebrow">Signed in</p>
+                <h2>Hello, <?= escape((string) $_SESSION['username']) ?>.</h2>
+                <p class="lede">Your workspace is ready. Add your application content here.</p>
+                <div class="workspace-path">
+                    <span>Your data directory</span>
+                    <code><?= escape((string) $_SESSION['username']) ?>/</code>
+                </div>
+            <?php elseif ($view === 'settings'): ?>
+                <header class="form-header">
+                    <p class="eyebrow">Account settings</p>
+                    <h2>Change your password</h2>
+                    <p>Confirm your current password, then choose a new one.</p>
+                </header>
+
+                <?php if (is_array($flash)): ?>
+                    <div class="notice notice-<?= escape($flash['type']) ?>" role="status"><?= escape($flash['message']) ?></div>
+                <?php endif; ?>
+                <?php if (isset($fieldErrors['form'])): ?>
+                    <div class="notice notice-error" role="alert"><?= escape($fieldErrors['form']) ?></div>
+                <?php endif; ?>
+
+                <form method="post" action="index.php?view=settings" class="auth-form" novalidate>
+                    <input type="hidden" name="csrf_token" value="<?= escape(csrfToken()) ?>">
+                    <input type="hidden" name="action" value="change_password">
+
+                    <div class="field">
+                        <label for="current-password">Current password</label>
+                        <input id="current-password" name="current_password" type="password" autocomplete="current-password" required
+                               maxlength="<?= MAX_PASSWORD_LENGTH ?>" <?= isset($fieldErrors['current_password']) ? 'aria-invalid="true" aria-describedby="current-password-error"' : '' ?>>
+                        <?php if (isset($fieldErrors['current_password'])): ?>
+                            <small class="field-error" id="current-password-error"><?= escape($fieldErrors['current_password']) ?></small>
+                        <?php endif; ?>
+                    </div>
+
+                    <div class="field">
+                        <label for="new-password">New password</label>
+                        <input id="new-password" name="new_password" type="password" autocomplete="new-password" required
+                               minlength="<?= MIN_PASSWORD_LENGTH ?>" maxlength="<?= MAX_PASSWORD_LENGTH ?>"
+                               <?= isset($fieldErrors['new_password']) ? 'aria-invalid="true" aria-describedby="new-password-help"' : 'aria-describedby="new-password-help"' ?>>
+                        <small id="new-password-help" class="<?= isset($fieldErrors['new_password']) ? 'field-error' : '' ?>">
+                            <?= isset($fieldErrors['new_password']) ? escape($fieldErrors['new_password']) : 'At least ' . MIN_PASSWORD_LENGTH . ' characters' ?>
+                        </small>
+                    </div>
+
+                    <div class="field">
+                        <label for="confirm-password">Confirm new password</label>
+                        <input id="confirm-password" name="confirm_password" type="password" autocomplete="new-password" required
+                               maxlength="<?= MAX_PASSWORD_LENGTH ?>" <?= isset($fieldErrors['confirm_password']) ? 'aria-invalid="true" aria-describedby="confirm-password-error"' : '' ?>>
+                        <?php if (isset($fieldErrors['confirm_password'])): ?>
+                            <small class="field-error" id="confirm-password-error"><?= escape($fieldErrors['confirm_password']) ?></small>
+                        <?php endif; ?>
+                    </div>
+
+                    <button class="button" type="submit">Change password<span aria-hidden="true">→</span></button>
+                </form>
+            <?php else: ?>
+                <header class="form-header">
+                    <p class="eyebrow"><?= $view === 'signup' ? 'Get started' : 'Member access' ?></p>
+                    <h2><?= $view === 'signup' ? 'Create your account' : 'Sign in to continue' ?></h2>
+                    <p><?= $view === 'signup' ? 'Choose a username and a strong password.' : 'Enter the details you used when you signed up.' ?></p>
+                </header>
+
+                <?php if (is_array($flash)): ?>
+                    <div class="notice notice-<?= escape($flash['type']) ?>" role="status"><?= escape($flash['message']) ?></div>
+                <?php endif; ?>
+                <?php if (isset($fieldErrors['form'])): ?>
+                    <div class="notice notice-error" role="alert"><?= escape($fieldErrors['form']) ?></div>
+                <?php endif; ?>
+
+                <form method="post" class="auth-form" novalidate>
+                    <input type="hidden" name="csrf_token" value="<?= escape(csrfToken()) ?>">
+                    <input type="hidden" name="action" value="<?= $view === 'signup' ? 'signup' : 'login' ?>">
+
+                    <div class="field">
+                        <label for="username">Username</label>
+                        <input id="username" name="username" type="text" value="<?= escape($oldUsername) ?>"
+                               autocomplete="username" autocapitalize="none" spellcheck="false" maxlength="32" required
+                               aria-describedby="username-help<?= isset($fieldErrors['username']) ? ' username-error' : '' ?>"
+                               <?= isset($fieldErrors['username']) ? 'aria-invalid="true"' : '' ?>>
+                        <small id="username-help"><?= $view === 'signup' ? '3–32 characters; letters, numbers, – and _' : 'Your account username' ?></small>
+                        <?php if (isset($fieldErrors['username'])): ?>
+                            <small class="field-error" id="username-error"><?= escape($fieldErrors['username']) ?></small>
+                        <?php endif; ?>
+                    </div>
+
+                    <div class="field">
+                        <div class="label-row">
+                            <label for="password">Password</label>
+                            <button class="text-button" type="button" id="toggle-password" aria-controls="password" aria-pressed="false">Show</button>
+                        </div>
+                        <input id="password" name="password" type="password" autocomplete="<?= $view === 'signup' ? 'new-password' : 'current-password' ?>"
+                               minlength="<?= $view === 'signup' ? MIN_PASSWORD_LENGTH : 1 ?>" maxlength="<?= MAX_PASSWORD_LENGTH ?>" required
+                               <?= isset($fieldErrors['password']) ? 'aria-invalid="true" aria-describedby="password-error"' : '' ?>>
+                        <?php if (isset($fieldErrors['password'])): ?>
+                            <small class="field-error" id="password-error"><?= escape($fieldErrors['password']) ?></small>
+                        <?php elseif ($view === 'signup'): ?>
+                            <small>At least <?= MIN_PASSWORD_LENGTH ?> characters</small>
+                        <?php endif; ?>
+                    </div>
+
+                    <button class="button" type="submit"><?= $view === 'signup' ? 'Create account' : 'Sign in' ?><span aria-hidden="true">→</span></button>
+                </form>
+
+                <?php if (SIGNUP_ENABLED): ?>
+                    <p class="switch-auth">
+                        <?= $view === 'signup' ? 'Already have an account?' : 'New here?' ?>
+                        <a href="index.php?view=<?= $view === 'signup' ? 'login' : 'signup' ?>"><?= $view === 'signup' ? 'Sign in' : 'Create an account' ?></a>
+                    </p>
+                <?php endif; ?>
+            <?php endif; ?>
+        </div>
+        <p class="footer-copy">Built to be lightweight. No tracking, no clutter.</p>
+    </section>
+</main>
+<script nonce="<?= escape($cspNonce) ?>">
+    const toggle = document.getElementById('toggle-password');
+    const password = document.getElementById('password');
+    if (toggle && password) {
+        toggle.addEventListener('click', () => {
+            const showing = password.type === 'text';
+            password.type = showing ? 'password' : 'text';
+            toggle.textContent = showing ? 'Show' : 'Hide';
+            toggle.setAttribute('aria-pressed', String(!showing));
+        });
+    }
+
+    const profileMenu = document.querySelector('.profile-menu');
+    if (profileMenu) {
+        document.addEventListener('click', (event) => {
+            if (profileMenu.open && !profileMenu.contains(event.target)) {
+                profileMenu.open = false;
+            }
+        });
+        document.addEventListener('keydown', (event) => {
+            if (event.key === 'Escape' && profileMenu.open) {
+                profileMenu.open = false;
+                profileMenu.querySelector('summary').focus();
+            }
+        });
+    }
+</script>
+</body>
+</html>
+

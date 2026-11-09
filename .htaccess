@@ -1,0 +1,28 @@
+Options -Indexes
+DirectoryIndex index.php
+
+# Block direct access to configuration, logs, password hashes, and other dotfiles.
+<IfModule mod_authz_core.c>
+    <FilesMatch "^(?:config\.php|README\.md|\.password_hash|\..*)$">
+        Require all denied
+    </FilesMatch>
+</IfModule>
+<IfModule !mod_authz_core.c>
+    <FilesMatch "^(?:config\.php|README\.md|\.password_hash|\..*)$">
+        Order allow,deny
+        Deny from all
+    </FilesMatch>
+</IfModule>
+
+<IfModule mod_rewrite.c>
+    RewriteEngine On
+    RewriteRule ^logs(?:/|$) - [F,L,NC]
+</IfModule>
+
+<IfModule mod_headers.c>
+    Header always set X-Content-Type-Options "nosniff"
+    Header always set Referrer-Policy "same-origin"
+    Header always set X-Frame-Options "DENY"
+    Header always set Permissions-Policy "camera=(), microphone=(), geolocation=()"
+</IfModule>
+

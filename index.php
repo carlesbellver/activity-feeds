@@ -34,6 +34,8 @@ header(
 );
 
 const PASSWORD_FILE = '.password_hash';
+const DELETED_ACCOUNTS_FILE = __DIR__ . '/deleted-accounts.txt';
+const DELETED_ACCOUNT_RETENTION_SECONDS = 30 * 24 * 60 * 60;
 const LOGIN_LOCKOUT_SECONDS = 3600;
 const DEFAULT_MAX_FAILED_LOGIN_ATTEMPTS = 5;
 // Valid cost-12 bcrypt hash used to make unknown-user logins take comparable time.
@@ -48,6 +50,24 @@ function redirect(string $view = ''): void
     $location = 'index.php' . ($view === '' ? '' : '?view=' . rawurlencode($view));
     header('Location: ' . $location, true, 303);
     exit;
+}
+
+function logoutAndRedirect(): void
+{
+    $_SESSION = [];
+    if (ini_get('session.use_cookies')) {
+        $params = session_get_cookie_params();
+        setcookie(session_name(), '', [
+            'expires' => time() - 42000,
+            'path' => $params['path'],
+            'domain' => $params['domain'],
+            'secure' => $params['secure'],
+            'httponly' => $params['httponly'],
+            'samesite' => $params['samesite'],
+        ]);
+    }
+    session_destroy();
+    redirect();
 }
 
 function escape(string $value): string
@@ -200,6 +220,129 @@ function resetLoginAttempts(string $username): void
     }
 }
 
+/** @return array<string, int> */
+function parseDeletedAccounts(string $contents): array
+{
+    $accounts = [];
+    foreach (preg_split('/\R/', $contents) ?: [] as $line) {
+        if ($line === '') {
+            continue;
+        }
+
+        [$username, $requestedAt] = array_pad(explode("\t", $line, 2), 2, '');
+        $timestamp = strtotime($requestedAt);
+        if (usernameError($username) === null && $timestamp !== false) {
+            $accounts[strtolower($username)] = $timestamp;
+        }
+    }
+
+    return $accounts;
+}
+
+/** @param resource $handle @param array<string, int> $accounts */
+function writeDeletedAccounts($handle, array $accounts): bool
+{
+    ksort($accounts);
+    $contents = '';
+    foreach ($accounts as $username => $requestedAt) {
+        $contents .= $username . "\t" . gmdate('c', $requestedAt) . "\n";
+    }
+
+    rewind($handle);
+    if (!ftruncate($handle, 0)) {
+        return false;
+    }
+
+    return $contents === '' || fwrite($handle, $contents) === strlen($contents);
+}
+
+function requestAccountDeletion(string $username): bool
+{
+    $handle = @fopen(DELETED_ACCOUNTS_FILE, 'c+');
+    if ($handle === false || !flock($handle, LOCK_EX)) {
+        if (is_resource($handle)) {
+            fclose($handle);
+        }
+        return false;
+    }
+
+    $contents = stream_get_contents($handle);
+    $accounts = parseDeletedAccounts(is_string($contents) ? $contents : '');
+    $accounts[strtolower($username)] = time();
+    $stored = writeDeletedAccounts($handle, $accounts);
+    fflush($handle);
+    flock($handle, LOCK_UN);
+    fclose($handle);
+    if ($stored) {
+        @chmod(DELETED_ACCOUNTS_FILE, 0640);
+    }
+
+    return $stored;
+}
+
+function removeAccountDirectory(string $directory): bool
+{
+    if (is_link($directory)) {
+        return @unlink($directory);
+    }
+    if (!is_dir($directory)) {
+        return !file_exists($directory);
+    }
+
+    $entries = scandir($directory);
+    if ($entries === false) {
+        return false;
+    }
+
+    foreach ($entries as $entry) {
+        if ($entry === '.' || $entry === '..') {
+            continue;
+        }
+
+        $path = $directory . DIRECTORY_SEPARATOR . $entry;
+        $removed = is_dir($path) && !is_link($path)
+            ? removeAccountDirectory($path)
+            : @unlink($path);
+        if (!$removed) {
+            return false;
+        }
+    }
+
+    return @rmdir($directory);
+}
+
+function deletedAccountExists(string $username): bool
+{
+    if (usernameError($username) !== null || !is_file(DELETED_ACCOUNTS_FILE)) {
+        return false;
+    }
+
+    $handle = @fopen(DELETED_ACCOUNTS_FILE, 'r+');
+    if ($handle === false || !flock($handle, LOCK_EX)) {
+        if (is_resource($handle)) {
+            fclose($handle);
+        }
+        return false;
+    }
+
+    $contents = stream_get_contents($handle);
+    $accounts = parseDeletedAccounts(is_string($contents) ? $contents : '');
+    $normalizedUsername = strtolower($username);
+    $requestedAt = $accounts[$normalizedUsername] ?? null;
+    if ($requestedAt !== null && $requestedAt <= time() - DELETED_ACCOUNT_RETENTION_SECONDS
+        && removeAccountDirectory(userDirectory($normalizedUsername))) {
+        unset($accounts[$normalizedUsername]);
+        writeDeletedAccounts($handle, $accounts);
+        fflush($handle);
+        recordEvent('account_deleted', $normalizedUsername);
+    }
+
+    flock($handle, LOCK_UN);
+    fclose($handle);
+
+    return $requestedAt !== null;
+}
+
 function recordEvent(string $event, string $username): void
 {
     if (!ensureLogDirectory()) {
@@ -242,20 +385,20 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
         $action = $_POST['action'] ?? '';
 
         if ($action === 'logout') {
-            $_SESSION = [];
-            if (ini_get('session.use_cookies')) {
-                $params = session_get_cookie_params();
-                setcookie(session_name(), '', [
-                    'expires' => time() - 42000,
-                    'path' => $params['path'],
-                    'domain' => $params['domain'],
-                    'secure' => $params['secure'],
-                    'httponly' => $params['httponly'],
-                    'samesite' => $params['samesite'],
-                ]);
+            logoutAndRedirect();
+        }
+
+        if ($action === 'delete_account' && isset($_SESSION['username'])) {
+            $view = 'settings';
+            $username = (string) $_SESSION['username'];
+            if (requestAccountDeletion($username)) {
+                resetLoginAttempts($username);
+                recordEvent('account_deletion_requested', $username);
+                logoutAndRedirect();
             }
-            session_destroy();
-            redirect();
+
+            $fieldErrors['form'] = 'Your account deletion request could not be recorded. Please try again.';
+            recordEvent('account_deletion_error', $username);
         }
 
         if ($action === 'change_password' && isset($_SESSION['username'])) {
@@ -319,8 +462,8 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
         $oldUsername = trim((string) ($_POST['username'] ?? ''));
         $password = (string) ($_POST['password'] ?? '');
 
-        if ($action === 'change_password') {
-            // The signed-in password change was handled above. Ignore unauthenticated attempts.
+        if ($action === 'change_password' || $action === 'delete_account') {
+            // Signed-in settings actions were handled above. Ignore unauthenticated attempts.
         } elseif ($action === 'signup' && SIGNUP_ENABLED) {
             $view = 'signup';
             $usernameProblem = usernameError($oldUsername);
@@ -369,7 +512,10 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
             }
         } elseif ($action === 'login') {
             $view = 'login';
-            if (loginIsLocked($oldUsername)) {
+            if (deletedAccountExists($oldUsername)) {
+                $fieldErrors['form'] = 'Login failed. This account has been deleted.';
+                recordEvent('deleted_account_login_failure', $oldUsername);
+            } elseif (loginIsLocked($oldUsername)) {
                 $fieldErrors['form'] = 'Too many failed login attempts. You have been temporarily locked out. Try again after one hour.';
                 recordEvent('login_blocked', usernameError($oldUsername) === null ? $oldUsername : 'invalid');
             } else {
@@ -519,6 +665,16 @@ $title = match ($view) {
 
                     <button class="button" type="submit">Change password<span aria-hidden="true">→</span></button>
                 </form>
+
+                <section class="account-deletion" aria-labelledby="delete-account-heading">
+                    <h3 id="delete-account-heading">Delete your account</h3>
+                    <p>This immediately disables sign-in. Your account data will be permanently removed after 30 days.</p>
+                    <form method="post" action="index.php?view=settings" id="delete-account-form">
+                        <input type="hidden" name="csrf_token" value="<?= escape(csrfToken()) ?>">
+                        <input type="hidden" name="action" value="delete_account">
+                        <button class="button button-danger" type="submit">Delete account<span aria-hidden="true">→</span></button>
+                    </form>
+                </section>
             <?php else: ?>
                 <header class="form-header">
                     <p class="eyebrow"><?= $view === 'signup' ? 'Get started' : 'Member access' ?></p>
@@ -601,6 +757,16 @@ $title = match ($view) {
             if (event.key === 'Escape' && profileMenu.open) {
                 profileMenu.open = false;
                 profileMenu.querySelector('summary').focus();
+            }
+        });
+    }
+
+    const deleteAccountForm = document.getElementById('delete-account-form');
+    if (deleteAccountForm) {
+        deleteAccountForm.addEventListener('submit', (event) => {
+            const confirmed = window.confirm('Delete your account? This action is irreversible and you will be signed out immediately.');
+            if (!confirmed) {
+                event.preventDefault();
             }
         });
     }

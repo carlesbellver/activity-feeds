@@ -38,6 +38,8 @@ alice/
 
 The hash is created by PHP's `password_hash()` with `PASSWORD_DEFAULT`; plaintext passwords are never stored. The per-user `.htaccess` denies direct web access to everything in that directory. Your application can safely read and write that user's data files through PHP beside `.password_hash`. Usernames cannot collide with application files or the `logs` directory.
 
+Account deletion requests are recorded in the ignored and access-protected `deleted-accounts.txt` file. Deleted accounts cannot sign in. On a login attempt more than 30 days after the request, the account directory is permanently removed and its registry entry is pruned.
+
 ## Login and signup organization
 
 Both flows deliberately live in `index.php`. For a small starter they share enough session, validation, messages, and HTML that separate `login.php` and `signup.php` files would add duplication. They remain distinct screens:
@@ -58,10 +60,6 @@ If the application grows, move the shared authentication functions into an inclu
 - Failed-login counters are stored under `logs/login-attempts/`, keyed by a hash of the normalized username and client IP. A successful login or expired lockout resets the counter.
 - This starter does not include password reset, email verification, rate limiting across multiple servers, or administrator tools.
 - For a public-facing or higher-risk app, add server-level rate limiting and consider storing account data outside the document root or in a database.
-
-## TODO
-
-- Allow users to delete their account from Settings.
 
 ## Deployment Tips for Admin
 

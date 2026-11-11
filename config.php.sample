@@ -13,6 +13,8 @@ const SIGNUP_ENABLED = true;
 // User directories are created directly below this application's directory.
 const USER_ROOT = __DIR__;
 const LOG_DIR = __DIR__ . '/logs';
+// Lock each username-and-IP pair for one hour after this many failed logins.
+const MAX_FAILED_LOGIN_ATTEMPTS = 5;
 
 // password_hash() safely handles salts and algorithm parameters for us.
 const PASSWORD_ALGORITHM = PASSWORD_DEFAULT;

@@ -34,6 +34,8 @@ header(
 );
 
 const PASSWORD_FILE = '.password_hash';
+const LOGIN_LOCKOUT_SECONDS = 3600;
+const DEFAULT_MAX_FAILED_LOGIN_ATTEMPTS = 5;
 // Valid cost-12 bcrypt hash used to make unknown-user logins take comparable time.
 const DUMMY_PASSWORD_HASH = '$2y$12$4Umg0rCJwMswRw/l.SwHvuQV01coP0eWmGzd61QH2RvAOMANUBGC.';
 const USER_ACCESS_FILE = "<IfModule mod_authz_core.c>\nRequire all denied\n</IfModule>\n<IfModule !mod_authz_core.c>\nOrder allow,deny\nDeny from all\n</IfModule>\n";
@@ -86,9 +88,121 @@ function userDirectory(string $username): string
     return USER_ROOT . DIRECTORY_SEPARATOR . strtolower($username);
 }
 
+function ensureLogDirectory(): bool
+{
+    return is_dir(LOG_DIR) || @mkdir(LOG_DIR, 0750, true) || is_dir(LOG_DIR);
+}
+
+function maxFailedLoginAttempts(): int
+{
+    $configuredMaximum = defined('MAX_FAILED_LOGIN_ATTEMPTS')
+        ? (int) constant('MAX_FAILED_LOGIN_ATTEMPTS')
+        : DEFAULT_MAX_FAILED_LOGIN_ATTEMPTS;
+
+    return max(1, $configuredMaximum);
+}
+
+function loginAttemptFile(string $username): string
+{
+    $identifier = strtolower(trim($username));
+    $ipAddress = (string) ($_SERVER['REMOTE_ADDR'] ?? 'unknown');
+    $key = hash('sha256', $identifier . "\0" . $ipAddress);
+
+    return LOG_DIR . '/login-attempts/' . $key . '.json';
+}
+
+/** @return array{count: int, locked_until: int} */
+function readLoginAttemptState(string $username): array
+{
+    $path = loginAttemptFile($username);
+    $handle = @fopen($path, 'r');
+    if ($handle === false) {
+        return ['count' => 0, 'locked_until' => 0];
+    }
+
+    if (!flock($handle, LOCK_SH)) {
+        fclose($handle);
+        return ['count' => 0, 'locked_until' => 0];
+    }
+
+    $contents = stream_get_contents($handle);
+    flock($handle, LOCK_UN);
+    fclose($handle);
+    $state = is_string($contents) ? json_decode($contents, true) : null;
+
+    if (!is_array($state)) {
+        return ['count' => 0, 'locked_until' => 0];
+    }
+
+    return [
+        'count' => max(0, (int) ($state['count'] ?? 0)),
+        'locked_until' => max(0, (int) ($state['locked_until'] ?? 0)),
+    ];
+}
+
+function loginIsLocked(string $username): bool
+{
+    $state = readLoginAttemptState($username);
+
+    return $state['locked_until'] > time();
+}
+
+function recordFailedLogin(string $username): bool
+{
+    if (!ensureLogDirectory()) {
+        return false;
+    }
+
+    $directory = LOG_DIR . '/login-attempts';
+    if (!is_dir($directory) && !@mkdir($directory, 0750) && !is_dir($directory)) {
+        return false;
+    }
+
+    $path = loginAttemptFile($username);
+    $handle = @fopen($path, 'c+');
+    if ($handle === false || !flock($handle, LOCK_EX)) {
+        if (is_resource($handle)) {
+            fclose($handle);
+        }
+        return false;
+    }
+
+    $contents = stream_get_contents($handle);
+    $state = is_string($contents) ? json_decode($contents, true) : null;
+    $lockedUntil = is_array($state) ? max(0, (int) ($state['locked_until'] ?? 0)) : 0;
+    $count = is_array($state) ? max(0, (int) ($state['count'] ?? 0)) : 0;
+    if ($lockedUntil <= time()) {
+        $count = $lockedUntil === 0 ? $count + 1 : 1;
+        $lockedUntil = $count >= maxFailedLoginAttempts() ? time() + LOGIN_LOCKOUT_SECONDS : 0;
+    }
+
+    rewind($handle);
+    ftruncate($handle, 0);
+    $stored = fwrite($handle, json_encode([
+        'count' => $count,
+        'locked_until' => $lockedUntil,
+    ], JSON_THROW_ON_ERROR) . "\n") !== false;
+    fflush($handle);
+    flock($handle, LOCK_UN);
+    fclose($handle);
+    if ($stored) {
+        @chmod($path, 0640);
+    }
+
+    return $stored && $lockedUntil > time();
+}
+
+function resetLoginAttempts(string $username): void
+{
+    $path = loginAttemptFile($username);
+    if (is_file($path)) {
+        @unlink($path);
+    }
+}
+
 function recordEvent(string $event, string $username): void
 {
-    if (!is_dir(LOG_DIR) && !@mkdir(LOG_DIR, 0750, true) && !is_dir(LOG_DIR)) {
+    if (!ensureLogDirectory()) {
         return;
     }
 
@@ -255,38 +369,47 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
             }
         } elseif ($action === 'login') {
             $view = 'login';
-            $validUsername = usernameError($oldUsername) === null;
-            $hash = false;
-            if ($validUsername) {
-                $hash = @file_get_contents(userDirectory($oldUsername) . '/' . PASSWORD_FILE);
-            }
-
-            $candidateHash = is_string($hash) ? trim($hash) : DUMMY_PASSWORD_HASH;
-            $passwordMatches = !str_contains($password, "\0") && password_verify($password, $candidateHash);
-
-            if (is_string($hash) && $passwordMatches) {
-                if (password_needs_rehash($candidateHash, PASSWORD_ALGORITHM)) {
-                    try {
-                        $newHash = password_hash($password, PASSWORD_ALGORITHM);
-                        $passwordFile = userDirectory($oldUsername) . '/' . PASSWORD_FILE;
-                        if (file_put_contents($passwordFile, $newHash . "\n", LOCK_EX) !== false) {
-                            @chmod($passwordFile, 0640);
-                        }
-                    } catch (Throwable $exception) {
-                        // A rehash failure should not reject otherwise valid credentials.
-                        error_log('Password rehash failed: ' . $exception->getMessage());
-                    }
+            if (loginIsLocked($oldUsername)) {
+                $fieldErrors['form'] = 'Too many failed login attempts. You have been temporarily locked out. Try again after one hour.';
+                recordEvent('login_blocked', usernameError($oldUsername) === null ? $oldUsername : 'invalid');
+            } else {
+                $validUsername = usernameError($oldUsername) === null;
+                $hash = false;
+                if ($validUsername) {
+                    $hash = @file_get_contents(userDirectory($oldUsername) . '/' . PASSWORD_FILE);
                 }
-                session_regenerate_id(true);
-                $_SESSION['username'] = strtolower($oldUsername);
-                unset($_SESSION['csrf_token']);
-                recordEvent('login_success', $oldUsername);
-                redirect();
-            }
 
-            // A generic message avoids revealing whether an account exists.
-            $fieldErrors['form'] = 'The username or password is incorrect.';
-            recordEvent('login_failure', $validUsername ? $oldUsername : 'invalid');
+                $candidateHash = is_string($hash) ? trim($hash) : DUMMY_PASSWORD_HASH;
+                $passwordMatches = !str_contains($password, "\0") && password_verify($password, $candidateHash);
+
+                if (is_string($hash) && $passwordMatches) {
+                    if (password_needs_rehash($candidateHash, PASSWORD_ALGORITHM)) {
+                        try {
+                            $newHash = password_hash($password, PASSWORD_ALGORITHM);
+                            $passwordFile = userDirectory($oldUsername) . '/' . PASSWORD_FILE;
+                            if (file_put_contents($passwordFile, $newHash . "\n", LOCK_EX) !== false) {
+                                @chmod($passwordFile, 0640);
+                            }
+                        } catch (Throwable $exception) {
+                            // A rehash failure should not reject otherwise valid credentials.
+                            error_log('Password rehash failed: ' . $exception->getMessage());
+                        }
+                    }
+                    session_regenerate_id(true);
+                    $_SESSION['username'] = strtolower($oldUsername);
+                    unset($_SESSION['csrf_token']);
+                    resetLoginAttempts($oldUsername);
+                    recordEvent('login_success', $oldUsername);
+                    redirect();
+                }
+
+                $lockedOut = recordFailedLogin($oldUsername);
+                // Generic errors avoid revealing whether an account exists.
+                $fieldErrors['form'] = $lockedOut
+                    ? 'Too many failed login attempts. You have been temporarily locked out. Try again after one hour.'
+                    : 'The username or password is incorrect.';
+                recordEvent('login_failure', $validUsername ? $oldUsername : 'invalid');
+            }
         } elseif ($action === 'signup') {
             $view = 'login';
             $fieldErrors['form'] = 'New account registration is currently closed.';

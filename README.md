@@ -14,6 +14,7 @@ A lightweight, dependency-free PHP 8.5 starter for DreamHost shared hosting. It 
 2. Make sure PHP can write to this application directory and `logs/`. On DreamHost, files uploaded by the same account normally have suitable ownership already.
 3. Visit `index.php` and create the first account.
 4. Set `SIGNUP_ENABLED` to `false` in `config.php` when you no longer want visitors to create accounts.
+5. Set `MAX_FAILED_LOGIN_ATTEMPTS` to the number of consecutive failures allowed for each username-and-IP pair before a one-hour lockout.
 
 Do not remove `.htaccess`: it prevents visitors from downloading configuration, password hashes, logs, and other dotfiles. Use HTTPS in production so credentials are encrypted in transit.
 
@@ -54,6 +55,7 @@ If the application grows, move the shared authentication functions into an inclu
 - PHP errors are written to `logs/php-error.log` and are not displayed to visitors.
 - Back up user directories and keep the backups private.
 - Authentication events are appended to `logs/auth.log`; the log never contains passwords.
+- Failed-login counters are stored under `logs/login-attempts/`, keyed by a hash of the normalized username and client IP. A successful login or expired lockout resets the counter.
 - This starter does not include password reset, email verification, rate limiting across multiple servers, or administrator tools.
 - For a public-facing or higher-risk app, add server-level rate limiting and consider storing account data outside the document root or in a database.
 
@@ -66,7 +68,7 @@ If the application grows, move the shared authentication functions into an inclu
 Only the human with admin permission may do this.
 
 ```
-rsync -avz --exclude='.git/' ./ $USER@$SERVER:$REMOTE_DIR/
+git ls-files | entr -c sh -c 'rsync -avz --exclude=".git/" ./ $USER@$SERVER:$REMOTE_DIR/'
 ```
 
 Experimental:

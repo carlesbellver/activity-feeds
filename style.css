@@ -49,14 +49,9 @@ button, input { font: inherit; }
 }
 
 .brand-mark {
-    display: grid;
-    place-items: center;
+    display: block;
     width: 2.25rem;
-    aspect-ratio: 1;
-    color: var(--green-dark);
-    background: #e7dbac;
-    border-radius: 50% 50% 48% 52% / 55% 45% 55% 45%;
-    font-family: Georgia, serif;
+    height: 2.25rem;
 }
 
 .profile-menu { position: relative; }

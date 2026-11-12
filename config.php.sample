@@ -8,6 +8,7 @@ declare(strict_types=1);
  * to this file is blocked by .htaccess, but PHP can still include it.
  */
 const APP_NAME = 'Small Web App';
+const APP_TAGLINE = 'The tagline for your small web app.';
 const SIGNUP_ENABLED = true;
 
 // User directories are created directly below this application's directory.

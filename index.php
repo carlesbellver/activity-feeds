@@ -579,13 +579,14 @@ $title = match ($view) {
     <meta name="viewport" content="width=device-width, initial-scale=1">
     <meta name="color-scheme" content="light">
     <title><?= escape($title) ?> · <?= escape(APP_NAME) ?></title>
+    <link rel="icon" href="favicon.ico" sizes="any">
     <link rel="stylesheet" href="style.css">
 </head>
 <body>
 <header class="header">
     <a class="brand" href="index.php" id="app-name" aria-label="<?= escape(APP_NAME) ?> home">
-            <span class="brand-mark" aria-hidden="true">S</span>
-            <span><?= escape(APP_NAME) ?></span>
+        <img class="brand-mark" src="favicon.ico" alt="">
+        <span><?= escape(APP_NAME) ?></span>
     </a>
     <?php if (isset($_SESSION['username'])): ?>
         <details class="profile-menu">
@@ -731,7 +732,7 @@ $title = match ($view) {
                 <?php endif; ?>
             <?php endif; ?>
         </div>
-        <p class="footer-copy">Built to be lightweight. No tracking, no clutter.</p>
+        <p class="footer-copy"><?= escape(APP_TAGLINE) ?></p>
     </section>
 </main>
 <script nonce="<?= escape($cspNonce) ?>">

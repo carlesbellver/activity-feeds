@@ -1,6 +1,6 @@
 # Small PHP web app starter
 
-A lightweight, dependency-free PHP 8.5 starter for DreamHost shared hosting. It provides signup, login, logout, per-user data directories, CSRF protection, secure password hashing, a restrictive Content Security Policy, and a responsive CSS Grid interface.
+A lightweight, dependency-free PHP 8.5 starter for DreamHost shared hosting. It provides signup, login, logout, per-user data directories, CSRF protection, secure password hashing, ALTCHA proof-of-work verification for signup, a restrictive Content Security Policy, and a responsive CSS Grid interface.
 
 ## Requirements
 
@@ -17,6 +17,8 @@ A lightweight, dependency-free PHP 8.5 starter for DreamHost shared hosting. It 
 5. Set `MAX_FAILED_LOGIN_ATTEMPTS` to the number of consecutive failures allowed for each username-and-IP pair before a one-hour lockout.
 
 Do not remove `.htaccess`: it prevents visitors from downloading configuration, password hashes, logs, and other dotfiles. Use HTTPS in production so credentials are encrypted in transit.
+
+The signup form loads the ALTCHA widget from jsDelivr. Challenge generation and verification remain local to `index.php`; no CAPTCHA account or API key is required. ALTCHA requires JavaScript and a secure browser context (HTTPS in production).
 
 DreamHost Shared Hosting enables OPcache by default, so this small application does not add project-level OPcache settings. After uploading, a Shell user can confirm the selected runtime and lint the PHP files with DreamHost's version-specific binary:
 

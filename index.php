@@ -30,7 +30,8 @@ $cspNonce = base64_encode(random_bytes(18));
 header('Cache-Control: no-store, private');
 header(
     "Content-Security-Policy: default-src 'self'; base-uri 'self'; form-action 'self'; "
-    . "frame-ancestors 'none'; object-src 'none'; script-src 'nonce-{$cspNonce}'; style-src 'self'"
+    . "frame-ancestors 'none'; object-src 'none'; script-src 'nonce-{$cspNonce}'; "
+    . "style-src 'self' 'nonce-{$cspNonce}'; worker-src 'self' blob:"
 );
 
 const PASSWORD_FILE = '.password_hash';
@@ -38,6 +39,10 @@ const DELETED_ACCOUNTS_FILE = __DIR__ . '/deleted-accounts.txt';
 const DELETED_ACCOUNT_RETENTION_SECONDS = 30 * 24 * 60 * 60;
 const LOGIN_LOCKOUT_SECONDS = 3600;
 const DEFAULT_MAX_FAILED_LOGIN_ATTEMPTS = 5;
+const ALTCHA_CHALLENGE_TTL_SECONDS = 300;
+const ALTCHA_PBKDF2_COST = 2500;
+const ALTCHA_MIN_COUNTER = 500;
+const ALTCHA_MAX_COUNTER = 1500;
 // Valid cost-12 bcrypt hash used to make unknown-user logins take comparable time.
 const DUMMY_PASSWORD_HASH = '$2y$12$4Umg0rCJwMswRw/l.SwHvuQV01coP0eWmGzd61QH2RvAOMANUBGC.';
 const USER_ACCESS_FILE = "<IfModule mod_authz_core.c>\nRequire all denied\n</IfModule>\n<IfModule !mod_authz_core.c>\nOrder allow,deny\nDeny from all\n</IfModule>\n";
@@ -87,6 +92,152 @@ function csrfToken(): string
 function validCsrfToken(mixed $token): bool
 {
     return is_string($token) && hash_equals(csrfToken(), $token);
+}
+
+function altchaSessionSecret(): string
+{
+    if (!isset($_SESSION['altcha_secret']) || !is_string($_SESSION['altcha_secret'])
+        || !preg_match('/\A[0-9a-f]{64}\z/', $_SESSION['altcha_secret'])) {
+        $_SESSION['altcha_secret'] = bin2hex(random_bytes(32));
+    }
+
+    return (string) hex2bin($_SESSION['altcha_secret']);
+}
+
+function altchaHmac(string $purpose, string $value): string
+{
+    $key = hash_hmac('sha256', $purpose, altchaSessionSecret(), true);
+
+    return hash_hmac('sha256', $value, $key);
+}
+
+/** @param array<string, mixed> $parameters */
+function altchaCanonicalParameters(array $parameters): string
+{
+    ksort($parameters, SORT_STRING);
+
+    return json_encode(
+        $parameters,
+        JSON_UNESCAPED_SLASHES | JSON_UNESCAPED_UNICODE | JSON_THROW_ON_ERROR
+    );
+}
+
+/** @return array{parameters: array<string, int|string>, signature: string} */
+function createAltchaChallenge(): array
+{
+    $nonce = random_bytes(16);
+    $salt = random_bytes(16);
+    $counter = random_int(ALTCHA_MIN_COUNTER, ALTCHA_MAX_COUNTER);
+    $derivedKey = hash_pbkdf2(
+        'sha256',
+        $nonce . pack('N', $counter),
+        $salt,
+        ALTCHA_PBKDF2_COST,
+        32,
+        true
+    );
+    $parameters = [
+        'algorithm' => 'PBKDF2/SHA-256',
+        'cost' => ALTCHA_PBKDF2_COST,
+        'expiresAt' => time() + ALTCHA_CHALLENGE_TTL_SECONDS,
+        'keyLength' => 32,
+        'keyPrefix' => bin2hex(substr($derivedKey, 0, 16)),
+        'keySignature' => altchaHmac('key-signature', $derivedKey),
+        'nonce' => bin2hex($nonce),
+        'salt' => bin2hex($salt),
+    ];
+    $signature = altchaHmac('challenge-signature', altchaCanonicalParameters($parameters));
+    $issuedChallenges = $_SESSION['altcha_challenges'] ?? [];
+    if (!is_array($issuedChallenges)) {
+        $issuedChallenges = [];
+    }
+    $issuedChallenges = array_filter(
+        $issuedChallenges,
+        static fn (mixed $expiresAt): bool => is_int($expiresAt) && $expiresAt >= time()
+    );
+    $issuedChallenges[$signature] = $parameters['expiresAt'];
+    $_SESSION['altcha_challenges'] = array_slice($issuedChallenges, -5, null, true);
+
+    return ['parameters' => $parameters, 'signature' => $signature];
+}
+
+function validAltchaPayload(mixed $encodedPayload): bool
+{
+    if (!is_string($encodedPayload) || $encodedPayload === '' || strlen($encodedPayload) > 8192) {
+        return false;
+    }
+    $json = base64_decode($encodedPayload, true);
+    if ($json === false) {
+        return false;
+    }
+
+    try {
+        $payload = json_decode($json, true, 8, JSON_THROW_ON_ERROR);
+    } catch (JsonException) {
+        return false;
+    }
+    if (!is_array($payload) || !is_array($payload['challenge'] ?? null)
+        || !is_array($payload['solution'] ?? null)) {
+        return false;
+    }
+    $challenge = $payload['challenge'];
+    $parameters = $challenge['parameters'] ?? null;
+    $solution = $payload['solution'];
+    $signature = $challenge['signature'] ?? null;
+    if (!is_array($parameters) || !is_string($signature)
+        || !preg_match('/\A[0-9a-f]{64}\z/', $signature)) {
+        return false;
+    }
+
+    $issuedChallenges = $_SESSION['altcha_challenges'] ?? [];
+    $issuedUntil = is_array($issuedChallenges) ? ($issuedChallenges[$signature] ?? null) : null;
+    if (!is_int($issuedUntil)) {
+        return false;
+    }
+    unset($_SESSION['altcha_challenges'][$signature]);
+
+    $expectedKeys = [
+        'algorithm', 'cost', 'expiresAt', 'keyLength', 'keyPrefix', 'keySignature', 'nonce', 'salt',
+    ];
+    $parameterKeys = array_keys($parameters);
+    sort($parameterKeys, SORT_STRING);
+    sort($expectedKeys, SORT_STRING);
+    if ($parameterKeys !== $expectedKeys
+        || ($parameters['algorithm'] ?? null) !== 'PBKDF2/SHA-256'
+        || ($parameters['cost'] ?? null) !== ALTCHA_PBKDF2_COST
+        || ($parameters['keyLength'] ?? null) !== 32
+        || !is_int($parameters['expiresAt'] ?? null)
+        || $parameters['expiresAt'] !== $issuedUntil
+        || $parameters['expiresAt'] < time()
+        || $parameters['expiresAt'] > time() + ALTCHA_CHALLENGE_TTL_SECONDS
+        || !is_string($parameters['nonce'] ?? null)
+        || !preg_match('/\A[0-9a-f]{32}\z/', $parameters['nonce'])
+        || !is_string($parameters['salt'] ?? null)
+        || !preg_match('/\A[0-9a-f]{32}\z/', $parameters['salt'])
+        || !is_string($parameters['keyPrefix'] ?? null)
+        || !preg_match('/\A[0-9a-f]{32}\z/', $parameters['keyPrefix'])
+        || !is_string($parameters['keySignature'] ?? null)
+        || !preg_match('/\A[0-9a-f]{64}\z/', $parameters['keySignature'])) {
+        return false;
+    }
+
+    try {
+        $expectedSignature = altchaHmac('challenge-signature', altchaCanonicalParameters($parameters));
+    } catch (JsonException) {
+        return false;
+    }
+    $counter = $solution['counter'] ?? null;
+    $derivedKeyHex = $solution['derivedKey'] ?? null;
+    if (!hash_equals($expectedSignature, $signature)
+        || !is_int($counter) || $counter < 0 || $counter > ALTCHA_MAX_COUNTER
+        || !is_string($derivedKeyHex) || !preg_match('/\A[0-9a-f]{64}\z/', $derivedKeyHex)
+        || !str_starts_with($derivedKeyHex, $parameters['keyPrefix'])) {
+        return false;
+    }
+    $derivedKey = hex2bin($derivedKeyHex);
+
+    return $derivedKey !== false
+        && hash_equals($parameters['keySignature'], altchaHmac('key-signature', $derivedKey));
 }
 
 function usernameError(string $username): ?string
@@ -364,6 +515,17 @@ function flash(string $type, string $message): void
     $_SESSION['flash'] = ['type' => $type, 'message' => $message];
 }
 
+if ($_SERVER['REQUEST_METHOD'] === 'GET' && isset($_GET['altcha'])) {
+    if ($_GET['altcha'] !== 'challenge' || !SIGNUP_ENABLED || isset($_SESSION['username'])) {
+        http_response_code(404);
+        exit;
+    }
+
+    header('Content-Type: application/json; charset=utf-8');
+    echo json_encode(createAltchaChallenge(), JSON_UNESCAPED_SLASHES | JSON_THROW_ON_ERROR);
+    exit;
+}
+
 $view = isset($_SESSION['username']) ? 'home' : 'login';
 $requestedView = $_GET['view'] ?? null;
 if ($requestedView === 'settings' && isset($_SESSION['username'])) {
@@ -466,6 +628,9 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
             // Signed-in settings actions were handled above. Ignore unauthenticated attempts.
         } elseif ($action === 'signup' && SIGNUP_ENABLED) {
             $view = 'signup';
+            if (!validAltchaPayload($_POST['altcha'] ?? null)) {
+                $fieldErrors['form'] = 'Please complete the human verification and try again.';
+            }
             $usernameProblem = usernameError($oldUsername);
             if ($usernameProblem !== null) {
                 $fieldErrors['username'] = $usernameProblem;
@@ -578,9 +743,14 @@ $title = match ($view) {
     <meta charset="utf-8">
     <meta name="viewport" content="width=device-width, initial-scale=1">
     <meta name="color-scheme" content="light">
+    <meta name="csp-nonce" content="<?= escape($cspNonce) ?>">
     <title><?= escape($title) ?> · <?= escape(APP_NAME) ?></title>
     <link rel="icon" href="favicon.ico" sizes="any">
     <link rel="stylesheet" href="style.css">
+    <?php if ($view === 'signup'): ?>
+        <script async defer nonce="<?= escape($cspNonce) ?>"
+                src="https://cdn.jsdelivr.net/gh/altcha-org/altcha/dist/main/altcha.min.js" type="module"></script>
+    <?php endif; ?>
 </head>
 <body>
 <header class="header">
@@ -720,6 +890,10 @@ $title = match ($view) {
                             <small>At least <?= MIN_PASSWORD_LENGTH ?> characters</small>
                         <?php endif; ?>
                     </div>
+
+                    <?php if ($view === 'signup'): ?>
+                        <altcha-widget challenge="index.php?altcha=challenge" type="checkbox"></altcha-widget>
+                    <?php endif; ?>
 
                     <button class="button" type="submit"><?= $view === 'signup' ? 'Create account' : 'Sign in' ?><span aria-hidden="true">→</span></button>
                 </form>

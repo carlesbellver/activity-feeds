@@ -93,7 +93,7 @@ If the application grows, move the shared authentication functions into an inclu
 Only the human with admin permission may do this.
 
 ```
-git ls-files | entr -c sh -c 'rsync -avz --exclude=".git/" ./ $USER@$SERVER:$REMOTE_DIR/'
+git ls-files | entr -c sh -c 'rsync -avz --exclude=".git/" --exclude="david/" --exclude="logs/" ./ $USER@$SERVER:feed.dlma.com/activity/'
 ```
 
 Experimental:

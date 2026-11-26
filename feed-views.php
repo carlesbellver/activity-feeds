@@ -75,7 +75,6 @@ $itemHelp = 'Optional. Basic formatting allowed: b, strong, i, em, p, br, ul, ol
 <?php if ($view === 'home'): ?>
     <header class="page-header">
         <div>
-            <p class="eyebrow">Signed in as <?= escape((string) $_SESSION['username']) ?></p>
             <h2 class="page-title">Your feeds</h2>
         </div>
         <a class="button button-small" href="<?= escape(feedPageUrl('feed-new')) ?>">New feed</a>
@@ -93,7 +92,7 @@ $itemHelp = 'Optional. Basic formatting allowed: b, strong, i, em, p, br, ul, ol
                     <div class="feed-summary">
                         <a class="feed-title" href="<?= escape(feedPageUrl('feed', $listedFeed['slug'])) ?>"><?= escape($listedFeed['title']) ?></a>
                         <small>
-                            <code><?= escape('/' . $_SESSION['username'] . '/' . $listedFeed['slug'] . '.xml') ?></code> ·
+                            <code><a href="<?= escape(rawurlencode((string) $_SESSION['username']) . '/' . rawurlencode($listedFeed['slug']) . '.xml') ?>"><?= escape('/' . $_SESSION['username'] . '/' . $listedFeed['slug'] . '.xml') ?></a></code> ·
                             <?= $listedFeed['itemCount'] ?> <?= $listedFeed['itemCount'] === 1 ? 'item' : 'items' ?>
                             <?php if ($listedFeed['updated'] > 0): ?>· Updated <?= escape(gmdate('M j, Y', $listedFeed['updated'])) ?><?php endif; ?>
                         </small>

@@ -933,7 +933,9 @@ $wideCard = in_array($view, ['home', 'feed', 'item-edit'], true);
                 </section>
             <?php else: ?>
                 <header class="form-header">
-                    <p class="eyebrow"><?= $view === 'signup' ? 'Get started' : 'Member access' ?></p>
+                    <?php if ($view === 'signup'): ?>
+                        <p class="eyebrow">Get started</p>
+                    <?php endif; ?>
                     <h2><?= $view === 'signup' ? 'Create your account' : 'Sign in to continue' ?></h2>
                     <?php if ($view === 'signup'): ?>
                         <p>Choose a username and a strong password.</p>
@@ -954,7 +956,7 @@ $wideCard = in_array($view, ['home', 'feed', 'item-edit'], true);
                     <div class="field">
                         <label for="username">Username</label>
                         <input id="username" name="username" type="text" value="<?= escape($oldUsername) ?>"
-                               autocomplete="username" autocapitalize="none" spellcheck="false" maxlength="32" required
+                               autocomplete="username" autocapitalize="none" spellcheck="false" maxlength="32" required autofocus
                                aria-describedby="username-help<?= isset($fieldErrors['username']) ? ' username-error' : '' ?>"
                                <?= isset($fieldErrors['username']) ? 'aria-invalid="true"' : '' ?>>
                         <small id="username-help"><?= $view === 'signup' ? '3–32 characters; letters, numbers, – and _' : 'Your account username' ?></small>

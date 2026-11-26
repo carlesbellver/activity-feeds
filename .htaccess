@@ -3,12 +3,12 @@ DirectoryIndex index.php
 
 # Block direct access to configuration, logs, password hashes, and other dotfiles.
 <IfModule mod_authz_core.c>
-    <FilesMatch "^(?:config\.php|deleted-accounts\.txt|README\.md|\.password_hash|\..*)$">
+    <FilesMatch "^(?:config\.php|feeds\.php|feed-views\.php|deleted-accounts\.txt|README\.md|\.password_hash|\..*)$">
         Require all denied
     </FilesMatch>
 </IfModule>
 <IfModule !mod_authz_core.c>
-    <FilesMatch "^(?:config\.php|deleted-accounts\.txt|README\.md|\.password_hash|\..*)$">
+    <FilesMatch "^(?:config\.php|feeds\.php|feed-views\.php|deleted-accounts\.txt|README\.md|\.password_hash|\..*)$">
         Order allow,deny
         Deny from all
     </FilesMatch>

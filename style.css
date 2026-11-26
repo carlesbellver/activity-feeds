@@ -23,7 +23,7 @@ body {
     background: radial-gradient(circle at 12% 4%, rgba(35, 95, 75, .08), transparent 27rem), var(--paper);
 }
 
-button, input { font: inherit; }
+button, input, textarea { font: inherit; }
 
 .header {
     position: relative;
@@ -53,6 +53,18 @@ button, input { font: inherit; }
     width: 2.25rem;
     height: 2.25rem;
 }
+
+.header-actions { display: flex; align-items: center; gap: .5rem; }
+.header-link {
+    padding: .4rem .7rem;
+    color: inherit;
+    border-radius: .45rem;
+    font-size: .88rem;
+    font-weight: 700;
+    text-decoration: none;
+    transition: background .15s;
+}
+.header-link:hover { background: rgba(255, 255, 255, .1); }
 
 .profile-menu { position: relative; }
 .profile-menu summary {
@@ -127,6 +139,7 @@ button, input { font: inherit; }
     border-radius: .8rem;
     box-shadow: 0 1.25rem 4rem rgba(23, 34, 29, .07);
 }
+.card-wide { width: min(100%, 48rem); }
 .form-header { margin-bottom: 2rem; }
 .eyebrow { margin: 0 0 .85rem; color: var(--green); font-size: .75rem; font-weight: 750; letter-spacing: .15em; text-transform: uppercase; }
 h2 { margin: 0; font-family: Georgia, "Times New Roman", serif; font-size: clamp(2.2rem, 4vw, 3.3rem); font-weight: 500; letter-spacing: -.035em; line-height: 1.05; }
@@ -136,7 +149,7 @@ h2 { margin: 0; font-family: Georgia, "Times New Roman", serif; font-size: clamp
 .field { display: grid; gap: .45rem; }
 .label-row { display: flex; align-items: center; justify-content: space-between; }
 label { font-size: .88rem; font-weight: 700; }
-input {
+input, textarea {
     width: 100%;
     padding: .85rem 1rem;
     color: var(--ink);
@@ -146,8 +159,9 @@ input {
     outline: none;
     transition: border-color .15s, box-shadow .15s;
 }
-input:focus { border-color: var(--green); box-shadow: 0 0 0 3px rgba(35, 95, 75, .13); }
-input[aria-invalid="true"] { border-color: var(--danger); }
+input:focus, textarea:focus { border-color: var(--green); box-shadow: 0 0 0 3px rgba(35, 95, 75, .13); }
+input[aria-invalid="true"], textarea[aria-invalid="true"] { border-color: var(--danger); }
+textarea { min-height: 7rem; line-height: 1.5; resize: vertical; }
 small { color: var(--muted); font-size: .75rem; line-height: 1.4; }
 .field-error { color: var(--danger); }
 .text-button { padding: 0; color: var(--green); background: none; border: 0; cursor: pointer; font-size: .78rem; font-weight: 700; }
@@ -172,6 +186,61 @@ small { color: var(--muted); font-size: .75rem; line-height: 1.4; }
 .button-danger { background: #7a2020; border-color: #7a2020; }
 .button-danger:hover { background: #5f1717; }
 
+a.button { text-decoration: none; }
+.button-secondary { color: var(--ink); background: var(--white); border-color: var(--line); }
+.button-secondary:hover { background: var(--sage); }
+.button-small {
+    display: inline-flex;
+    justify-content: center;
+    width: auto;
+    margin: 0;
+    padding: .5rem .85rem;
+    border-radius: .4rem;
+    font-size: .82rem;
+}
+.form-actions { display: grid; grid-template-columns: 1fr auto; gap: .75rem; align-items: center; }
+.form-actions .button { margin-top: 0; }
+
+.page-header { display: flex; align-items: flex-start; justify-content: space-between; gap: 1rem; margin-bottom: 1.75rem; }
+.page-header > div { min-width: 0; }
+.page-title { font-size: clamp(1.8rem, 3.4vw, 2.5rem); overflow-wrap: anywhere; }
+.breadcrumb { display: flex; flex-wrap: wrap; gap: .45rem; margin: 0 0 1.5rem; color: var(--muted); font-size: .8rem; }
+.breadcrumb a { color: var(--green); font-weight: 700; text-underline-offset: .2em; }
+.breadcrumb span:last-child { overflow-wrap: anywhere; }
+.empty-state { display: grid; justify-items: start; gap: 1rem; padding: 1.5rem; background: var(--sage); border-radius: .45rem; }
+.empty-state p { margin: 0; color: var(--muted); line-height: 1.6; }
+
+.feed-list, .item-list { display: grid; margin: 0; padding: 0; list-style: none; border-top: 1px solid var(--line); }
+.feed-row, .item-row {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 1rem;
+    padding: 1rem 0;
+    border-bottom: 1px solid var(--line);
+}
+.item-row { align-items: flex-start; }
+.feed-summary, .item-summary { display: grid; gap: .3rem; min-width: 0; }
+.feed-title { color: var(--ink); font-weight: 750; overflow-wrap: anywhere; text-underline-offset: .2em; }
+.item-title { overflow-wrap: anywhere; }
+.item-summary a { color: var(--green); font-weight: 700; }
+.item-excerpt { margin: .2rem 0 0; color: var(--muted); font-size: .86rem; line-height: 1.5; overflow-wrap: anywhere; }
+.row-actions { display: flex; flex-wrap: wrap; gap: .5rem; justify-content: flex-end; }
+.row-actions form { margin: 0; }
+
+.item-form { margin-bottom: 2rem; padding: 1.4rem; background: rgba(220, 232, 223, .45); border: 1px solid var(--line); border-radius: .55rem; }
+.item-form h3, .list-heading { margin: 0 0 1.1rem; font-family: Georgia, "Times New Roman", serif; font-size: 1.4rem; font-weight: 500; }
+.list-heading { margin-bottom: .75rem; }
+
+.slug-address { margin: -.7rem 0 0; color: var(--muted); font-size: .8rem; overflow-wrap: anywhere; }
+.slug-address code, .feed-summary code { color: var(--green-dark); font-weight: 700; }
+
+.feed-address { margin-top: 2.5rem; padding-top: 2rem; border-top: 1px solid var(--line); }
+.feed-address h3 { margin: 0; font-family: Georgia, "Times New Roman", serif; font-size: 1.55rem; font-weight: 500; }
+.feed-address p { margin: .75rem 0 1rem; color: var(--muted); font-size: .88rem; line-height: 1.6; }
+.copy-field { display: flex; gap: .5rem; align-items: center; }
+.copy-field input { min-width: 0; font-size: .85rem; }
+
 .account-deletion { margin-top: 2.5rem; padding-top: 2rem; border-top: 1px solid var(--line); }
 .account-deletion h3 { margin: 0; font-family: Georgia, "Times New Roman", serif; font-size: 1.55rem; font-weight: 500; }
 .account-deletion p { margin: .75rem 0 1.25rem; color: var(--muted); font-size: .88rem; line-height: 1.6; }
@@ -194,6 +263,11 @@ small { color: var(--muted); font-size: .75rem; line-height: 1.4; }
     .panel { place-items: start center; padding-top: 2rem; }
     .card { padding: 1.4rem; }
     h2 { font-size: 2.2rem; }
+    .page-title { font-size: 1.8rem; }
+    .page-header, .feed-row, .item-row { flex-direction: column; align-items: stretch; }
+    .row-actions { justify-content: flex-start; }
+    .item-form { padding: 1rem; }
+    .form-actions { grid-template-columns: 1fr; }
 }
 
 @media (prefers-reduced-motion: reduce) {

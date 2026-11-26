@@ -17,6 +17,11 @@ const LOG_DIR = __DIR__ . '/logs';
 // Lock each username-and-IP pair for one hour after this many failed logins.
 const MAX_FAILED_LOGIN_ATTEMPTS = 5;
 
+// Optional limits for RSS feeds (these are the defaults if you omit them).
+const MAX_FEEDS_PER_USER = 50;
+// A feed keeps only this many items; adding one beyond the limit silently discards the oldest.
+const MAX_ITEMS_PER_FEED = 100;
+
 // password_hash() safely handles salts and algorithm parameters for us.
 const PASSWORD_ALGORITHM = PASSWORD_DEFAULT;
 const MIN_PASSWORD_LENGTH = 12;

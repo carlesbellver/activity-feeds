@@ -2,6 +2,7 @@
 declare(strict_types=1);
 
 require_once __DIR__ . '/config.php';
+require_once __DIR__ . '/feeds.php';
 
 if (PHP_VERSION_ID < 80500) {
     http_response_code(500);
@@ -45,14 +46,46 @@ const ALTCHA_MIN_COUNTER = 500;
 const ALTCHA_MAX_COUNTER = 1500;
 // Valid cost-12 bcrypt hash used to make unknown-user logins take comparable time.
 const DUMMY_PASSWORD_HASH = '$2y$12$4Umg0rCJwMswRw/l.SwHvuQV01coP0eWmGzd61QH2RvAOMANUBGC.';
-const USER_ACCESS_FILE = "<IfModule mod_authz_core.c>\nRequire all denied\n</IfModule>\n<IfModule !mod_authz_core.c>\nOrder allow,deny\nDeny from all\n</IfModule>\n";
+// Applied when an account is deleted: Apache serves nothing from the user's directory.
+const USER_ACCESS_FILE_DENY_ALL = "<IfModule mod_authz_core.c>\nRequire all denied\n</IfModule>\n<IfModule !mod_authz_core.c>\nOrder allow,deny\nDeny from all\n</IfModule>\n";
+// The normal state: only <slug>.xml feed files are served; every other file (and any
+// directory listing) is denied. Dotfiles are also denied by the root .htaccess.
+const USER_ACCESS_FILE_PUBLIC_FEEDS = <<<'HTACCESS'
+Options -Indexes
+
+<IfModule mod_authz_core.c>
+    Require all denied
+    <FilesMatch "^[a-z0-9_-]+\.xml$">
+        Require all granted
+    </FilesMatch>
+</IfModule>
+<IfModule !mod_authz_core.c>
+    Order allow,deny
+    Deny from all
+    <FilesMatch "^[a-z0-9_-]+\.xml$">
+        Order allow,deny
+        Allow from all
+    </FilesMatch>
+</IfModule>
+
+<IfModule mod_mime.c>
+    AddType application/rss+xml .xml
+</IfModule>
+<IfModule mod_headers.c>
+    Header set Cache-Control "public, max-age=300"
+</IfModule>
+
+HTACCESS;
 const RESERVED_USERNAMES = [
     'logs', 'index.php', 'config.php', 'style.css', 'readme.md',
 ];
 
-function redirect(string $view = ''): void
+/** @param array<string, string> $parameters Extra query parameters, such as the feed to show. */
+function redirect(string $view = '', array $parameters = []): void
 {
-    $location = 'index.php' . ($view === '' ? '' : '?view=' . rawurlencode($view));
+    $query = $view === '' ? [] : ['view' => $view];
+    $query += $parameters;
+    $location = 'index.php' . ($query === [] ? '' : '?' . http_build_query($query, '', '&', PHP_QUERY_RFC3986));
     header('Location: ' . $location, true, 303);
     exit;
 }
@@ -528,8 +561,15 @@ if ($_SERVER['REQUEST_METHOD'] === 'GET' && isset($_GET['altcha'])) {
 
 $view = isset($_SESSION['username']) ? 'home' : 'login';
 $requestedView = $_GET['view'] ?? null;
+$slug = '';
+$itemId = '';
+$formValues = [];
 if ($requestedView === 'settings' && isset($_SESSION['username'])) {
     $view = 'settings';
+} elseif (is_string($requestedView) && in_array($requestedView, FEED_VIEWS, true) && isset($_SESSION['username'])) {
+    $view = $requestedView;
+    $slug = queryString('feed');
+    $itemId = queryString('item');
 } elseif ($requestedView === 'signup' && SIGNUP_ENABLED && !isset($_SESSION['username'])) {
     $view = 'signup';
 } elseif ($requestedView === 'login' && !isset($_SESSION['username'])) {
@@ -555,6 +595,11 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
             $username = (string) $_SESSION['username'];
             if (requestAccountDeletion($username)) {
                 resetLoginAttempts($username);
+                // Feeds are static files that Apache serves without PHP, so take them offline now
+                // instead of waiting for the 30-day purge.
+                if (!lockDownUserDirectory($username)) {
+                    recordEvent('account_lockdown_error', $username);
+                }
                 recordEvent('account_deletion_requested', $username);
                 logoutAndRedirect();
             }
@@ -621,11 +666,20 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
             }
         }
 
+        if (in_array($action, FEED_ACTIONS, true) && isset($_SESSION['username'])) {
+            $feedResult = handleFeedAction($action, (string) $_SESSION['username']);
+            $view = $feedResult['view'];
+            $fieldErrors = $feedResult['errors'];
+            $formValues = $feedResult['values'];
+            $slug = $feedResult['slug'];
+            $itemId = $feedResult['itemId'];
+        }
+
         $oldUsername = trim((string) ($_POST['username'] ?? ''));
         $password = (string) ($_POST['password'] ?? '');
 
-        if ($action === 'change_password' || $action === 'delete_account') {
-            // Signed-in settings actions were handled above. Ignore unauthenticated attempts.
+        if ($action === 'change_password' || $action === 'delete_account' || in_array($action, FEED_ACTIONS, true)) {
+            // Signed-in actions were handled above. Ignore unauthenticated attempts.
         } elseif ($action === 'signup' && SIGNUP_ENABLED) {
             $view = 'signup';
             if (!validAltchaPayload($_POST['altcha'] ?? null)) {
@@ -645,7 +699,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
             if ($fieldErrors === []) {
                 $directory = userDirectory($oldUsername);
                 // mkdir is our atomic uniqueness check, preventing signup races.
-                if (!@mkdir($directory, 0750)) {
+                if (!@mkdir($directory, 0755)) {
                     $fieldErrors['username'] = 'That username is already in use.';
                 } else {
                     try {
@@ -656,7 +710,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
                     }
                     $accessFile = $directory . '/.htaccess';
                     $passwordFile = $directory . '/' . PASSWORD_FILE;
-                    $accessProtected = file_put_contents($accessFile, USER_ACCESS_FILE, LOCK_EX) !== false;
+                    $accessProtected = file_put_contents($accessFile, USER_ACCESS_FILE_PUBLIC_FEEDS, LOCK_EX) !== false;
                     $stored = $accessProtected && $hash !== null
                         && file_put_contents($passwordFile, $hash . "\n", LOCK_EX) !== false;
 
@@ -667,8 +721,11 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
                         $fieldErrors['form'] = 'The account could not be created. Please try again.';
                         recordEvent('signup_error', $oldUsername);
                     } else {
+                        // The directory and .htaccess must be readable by the web server so it can serve
+                        // feeds; the password hash stays private to the account owner and group.
                         @chmod($passwordFile, 0640);
-                        @chmod($accessFile, 0640);
+                        @chmod($accessFile, 0644);
+                        @chmod($directory, 0755);
                         recordEvent('signup_success', $oldUsername);
                         flash('success', 'Account created. You can now sign in.');
                         redirect('login');
@@ -728,14 +785,45 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
     }
 }
 
+// Load whatever the signed-in feed views are about to show.
+$feeds = [];
+$feed = null;
+$item = null;
+if ($view === 'home') {
+    $feeds = listFeeds((string) $_SESSION['username']);
+} elseif (in_array($view, ['feed-edit', 'feed', 'item-edit'], true)) {
+    $feed = readFeed((string) $_SESSION['username'], $slug);
+    if ($feed === null) {
+        flash('error', 'That feed could not be found.');
+        redirect();
+    }
+    if ($view === 'item-edit') {
+        foreach ($feed['items'] as $candidate) {
+            if ($candidate['id'] === $itemId) {
+                $item = $candidate;
+                break;
+            }
+        }
+        if ($item === null) {
+            flash('error', 'That item could not be found.');
+            redirect('feed', ['feed' => $slug]);
+        }
+    }
+}
+
 $flash = $_SESSION['flash'] ?? null;
 unset($_SESSION['flash']);
 $title = match ($view) {
     'signup' => 'Create account',
     'settings' => 'Settings',
-    'home' => 'Your workspace',
+    'home' => 'Your feeds',
+    'feed-new' => 'New feed',
+    'feed-edit' => 'Feed settings',
+    'feed' => $feed['title'] ?? 'Feed',
+    'item-edit' => 'Edit item',
     default => 'Welcome back',
 };
+$wideCard = in_array($view, ['home', 'feed', 'item-edit'], true);
 ?>
 <!doctype html>
 <html lang="en">
@@ -759,35 +847,32 @@ $title = match ($view) {
         <span><?= escape(APP_NAME) ?></span>
     </a>
     <?php if (isset($_SESSION['username'])): ?>
-        <details class="profile-menu">
-            <summary>
-                <span class="profile-avatar" aria-hidden="true"><?= escape(strtoupper(substr((string) $_SESSION['username'], 0, 1))) ?></span>
-                <span><?= escape((string) $_SESSION['username']) ?></span>
-                <span class="menu-caret" aria-hidden="true">▾</span>
-            </summary>
-            <div class="profile-popover">
-                <a href="index.php?view=settings">Settings...</a>
-                <form method="post">
-                    <input type="hidden" name="csrf_token" value="<?= escape(csrfToken()) ?>">
-                    <input type="hidden" name="action" value="logout">
-                    <button type="submit">Logout</button>
-                </form>
-            </div>
-        </details>
+        <div class="header-actions">
+            <a class="header-link" href="index.php">Feeds</a>
+            <details class="profile-menu">
+                <summary>
+                    <span class="profile-avatar" aria-hidden="true"><?= escape(strtoupper(substr((string) $_SESSION['username'], 0, 1))) ?></span>
+                    <span><?= escape((string) $_SESSION['username']) ?></span>
+                    <span class="menu-caret" aria-hidden="true">▾</span>
+                </summary>
+                <div class="profile-popover">
+                    <a href="index.php?view=settings">Settings...</a>
+                    <form method="post">
+                        <input type="hidden" name="csrf_token" value="<?= escape(csrfToken()) ?>">
+                        <input type="hidden" name="action" value="logout">
+                        <button type="submit">Logout</button>
+                    </form>
+                </div>
+            </details>
+        </div>
     <?php endif; ?>
 </header>
 
 <main class="shell">
     <section class="panel">
-        <div class="card">
-            <?php if ($view === 'home'): ?>
-                <p class="eyebrow">Signed in</p>
-                <h2>Hello, <?= escape((string) $_SESSION['username']) ?>.</h2>
-                <p class="lede">Your workspace is ready. Add your application content here.</p>
-                <div class="workspace-path">
-                    <span>Your data directory</span>
-                    <code><?= escape((string) $_SESSION['username']) ?>/</code>
-                </div>
+        <div class="card<?= $wideCard ? ' card-wide' : '' ?>">
+            <?php if ($view === 'home' || in_array($view, FEED_VIEWS, true)): ?>
+                <?php require __DIR__ . '/feed-views.php'; ?>
             <?php elseif ($view === 'settings'): ?>
                 <header class="form-header">
                     <p class="eyebrow">Account settings</p>
@@ -935,6 +1020,62 @@ $title = match ($view) {
             }
         });
     }
+
+    document.querySelectorAll('form[data-confirm]').forEach((form) => {
+        form.addEventListener('submit', (event) => {
+            if (!window.confirm(form.dataset.confirm)) {
+                event.preventDefault();
+            }
+        });
+    });
+
+    document.querySelectorAll('button[data-copy-from]').forEach((button) => {
+        button.addEventListener('click', async () => {
+            const source = document.getElementById(button.dataset.copyFrom);
+            if (!source) {
+                return;
+            }
+            source.select();
+            try {
+                await navigator.clipboard.writeText(source.value);
+                button.textContent = 'Copied';
+            } catch (error) {
+                button.textContent = 'Press Ctrl+C';
+            }
+            setTimeout(() => { button.textContent = 'Copy'; }, 2000);
+        });
+    });
+
+    const slugify = (text) => text.normalize('NFKD').replace(/[\u0300-\u036f]/g, '').toLowerCase()
+        .replace(/[^a-z0-9]+/g, '-').replace(/^-+/, '').slice(0, 64).replace(/-+$/, '');
+
+    document.querySelectorAll('[data-slug-address]').forEach((address) => {
+        const slugInput = document.getElementById(address.dataset.slugAddress);
+        if (!slugInput) {
+            return;
+        }
+        const render = () => {
+            address.textContent = address.dataset.prefix + (slugInput.value || 'your-slug') + '.xml';
+        };
+        slugInput.addEventListener('input', render);
+        slugInput.addEventListener('slug-sync', render);
+    });
+
+    // On the new-feed form, suggest a slug from the title until the user edits the slug themselves.
+    document.querySelectorAll('input[data-slug-source]').forEach((slugInput) => {
+        const source = document.getElementById(slugInput.dataset.slugSource);
+        if (!source) {
+            return;
+        }
+        let edited = slugInput.value !== '';
+        slugInput.addEventListener('input', () => { edited = true; });
+        source.addEventListener('input', () => {
+            if (!edited) {
+                slugInput.value = slugify(source.value);
+                slugInput.dispatchEvent(new Event('slug-sync'));
+            }
+        });
+    });
 
     const deleteAccountForm = document.getElementById('delete-account-form');
     if (deleteAccountForm) {

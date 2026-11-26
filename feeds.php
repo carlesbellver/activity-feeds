@@ -1,0 +1,869 @@
+<?php
+declare(strict_types=1);
+
+/**
+ * RSS 2.0 feed storage, validation, and request handling.
+ *
+ * Each feed is one RSS 2.0 XML file at <user>/<slug>.xml, served directly by
+ * Apache (so it handles ETag, Last-Modified, and 304 responses itself). The slug
+ * only ever contains [a-z0-9_-], so user text cannot escape the user directory.
+ * Requires the helpers and constants defined in index.php (escape, userDirectory,
+ * flash, redirect, recordEvent, USER_ACCESS_FILE_DENY_ALL).
+ */
+
+const FEED_ACTIONS = ['create_feed', 'update_feed', 'delete_feed', 'create_item', 'update_item', 'delete_item'];
+const FEED_VIEWS = ['feed-new', 'feed-edit', 'feed', 'item-edit'];
+const FEEDS_LOCK_FILE = '.feeds.lock';
+const FEED_SLUG_MAX_BYTES = 64;
+const DEFAULT_MAX_FEEDS_PER_USER = 50;
+const DEFAULT_MAX_ITEMS_PER_FEED = 100;
+const FEED_TITLE_MAX_BYTES = 200;
+const FEED_LINK_MAX_BYTES = 500;
+const FEED_DESCRIPTION_MAX_BYTES = 1000;
+const ITEM_DESCRIPTION_MAX_BYTES = 5000;
+// Raw input is capped before parsing; the sanitized result is capped again.
+const ITEM_DESCRIPTION_INPUT_MAX_BYTES = 20000;
+const ITEM_BLOCK_TAGS = ['p', 'ul', 'ol', 'li'];
+const ITEM_ALLOWED_TAGS = ['a', 'b', 'strong', 'i', 'em', 'p', 'br', 'ul', 'ol', 'li'];
+// Elements removed together with their contents; any other unlisted element is unwrapped.
+const ITEM_DROPPED_TAGS = [
+    'script', 'style', 'iframe', 'frame', 'frameset', 'object', 'embed', 'noscript', 'template',
+    'textarea', 'title', 'select', 'head', 'svg', 'math', 'applet', 'audio', 'video', 'canvas',
+];
+
+function maxFeedsPerUser(): int
+{
+    $configured = defined('MAX_FEEDS_PER_USER') ? MAX_FEEDS_PER_USER : DEFAULT_MAX_FEEDS_PER_USER;
+
+    return is_int($configured) && $configured > 0 ? $configured : DEFAULT_MAX_FEEDS_PER_USER;
+}
+
+function maxItemsPerFeed(): int
+{
+    $configured = defined('MAX_ITEMS_PER_FEED') ? MAX_ITEMS_PER_FEED : DEFAULT_MAX_ITEMS_PER_FEED;
+
+    return is_int($configured) && $configured > 0 ? $configured : DEFAULT_MAX_ITEMS_PER_FEED;
+}
+
+function postString(string $key): string
+{
+    $value = $_POST[$key] ?? '';
+
+    return is_string($value) ? $value : '';
+}
+
+function queryString(string $key): string
+{
+    $value = $_GET[$key] ?? '';
+
+    return is_string($value) ? $value : '';
+}
+
+function validSlug(string $slug): bool
+{
+    return preg_match('/\A[a-z0-9_-]{1,' . FEED_SLUG_MAX_BYTES . '}\z/', $slug) === 1;
+}
+
+function slugError(string $slug): ?string
+{
+    if ($slug === '') {
+        return 'The slug is required.';
+    }
+    if (strlen($slug) > FEED_SLUG_MAX_BYTES) {
+        return 'The slug is too long (at most ' . FEED_SLUG_MAX_BYTES . ' characters).';
+    }
+    if (preg_match('/\A[a-z0-9_-]+\z/', $slug) !== 1) {
+        return 'Use only lowercase letters, numbers, hyphens, and underscores.';
+    }
+
+    return null;
+}
+
+function validItemId(string $itemId): bool
+{
+    return preg_match('/\A[a-f0-9]{16}\z/', $itemId) === 1;
+}
+
+function feedPath(string $username, string $slug): string
+{
+    // Callers pass only slugs accepted by validSlug() or slugError(); neither allows dots or slashes.
+    return userDirectory($username) . DIRECTORY_SEPARATOR . $slug . '.xml';
+}
+
+/** @return list<string> */
+function feedSlugs(string $username): array
+{
+    $entries = @scandir(userDirectory($username));
+    if ($entries === false) {
+        return [];
+    }
+
+    $slugs = [];
+    foreach ($entries as $entry) {
+        if (preg_match('/\A([a-z0-9_-]{1,' . FEED_SLUG_MAX_BYTES . '})\.xml\z/', $entry, $matches) === 1) {
+            $slugs[] = $matches[1];
+        }
+    }
+
+    return $slugs;
+}
+
+function feedPageUrl(string $view, string $slug = '', string $itemId = ''): string
+{
+    $query = ['view' => $view];
+    if ($slug !== '') {
+        $query['feed'] = $slug;
+    }
+    if ($itemId !== '') {
+        $query['item'] = $itemId;
+    }
+
+    return 'index.php?' . http_build_query($query, '', '&', PHP_QUERY_RFC3986);
+}
+
+function publicFeedUrl(string $username, string $slug): string
+{
+    $https = !empty($_SERVER['HTTPS']) && $_SERVER['HTTPS'] !== 'off';
+    $host = (string) ($_SERVER['HTTP_HOST'] ?? '');
+    if (preg_match('/\A[a-z0-9.\-:\[\]]{1,255}\z/i', $host) !== 1) {
+        $host = 'localhost';
+    }
+    $basePath = rtrim(str_replace('\\', '/', dirname($_SERVER['SCRIPT_NAME'] ?? '/')), '/');
+
+    return ($https ? 'https' : 'http') . '://' . $host . $basePath . '/' . strtolower($username) . '/' . $slug . '.xml';
+}
+
+/**
+ * Runs $callback while holding an exclusive lock on the user's feeds, so that
+ * read-modify-write cycles cannot overwrite each other. Returns null on failure.
+ */
+function withFeedsLock(string $username, callable $callback): mixed
+{
+    $lockPath = userDirectory($username) . DIRECTORY_SEPARATOR . FEEDS_LOCK_FILE;
+    $handle = @fopen($lockPath, 'c');
+    if ($handle === false) {
+        return null;
+    }
+    @chmod($lockPath, 0600);
+    if (!flock($handle, LOCK_EX)) {
+        fclose($handle);
+        return null;
+    }
+
+    try {
+        return $callback();
+    } catch (Throwable $exception) {
+        error_log('Feed operation failed: ' . $exception->getMessage());
+        return null;
+    } finally {
+        flock($handle, LOCK_UN);
+        fclose($handle);
+    }
+}
+
+function newFeedDocument(string $title, string $link, string $description): DOMDocument
+{
+    $document = new DOMDocument('1.0', 'UTF-8');
+    $document->formatOutput = true;
+    $rss = $document->createElement('rss');
+    $rss->setAttribute('version', '2.0');
+    $document->appendChild($rss);
+    $channel = $document->createElement('channel');
+    $rss->appendChild($channel);
+
+    $fields = ['title' => $title, 'link' => $link, 'description' => $description, 'lastBuildDate' => gmdate(DATE_RSS)];
+    foreach ($fields as $name => $value) {
+        $element = $document->createElement($name);
+        $element->appendChild($document->createTextNode($value));
+        $channel->appendChild($element);
+    }
+
+    return $document;
+}
+
+function loadFeedDocument(string $path): ?DOMDocument
+{
+    $xml = @file_get_contents($path);
+    if (!is_string($xml)) {
+        return null;
+    }
+
+    $document = new DOMDocument('1.0', 'UTF-8');
+    $document->preserveWhiteSpace = false;
+    $document->formatOutput = true;
+    $previousErrorHandling = libxml_use_internal_errors(true);
+    $loaded = $document->loadXML($xml, LIBXML_NONET | LIBXML_NOBLANKS);
+    libxml_clear_errors();
+    libxml_use_internal_errors($previousErrorHandling);
+
+    return $loaded && channelOf($document) !== null ? $document : null;
+}
+
+/** Writes a temporary file and renames it over $path, so readers never see a partial file. */
+function writeFileAtomically(string $path, string $contents, int $mode): bool
+{
+    $temporaryPath = dirname($path) . DIRECTORY_SEPARATOR . '.write.' . bin2hex(random_bytes(8)) . '.tmp';
+    $saved = false;
+    try {
+        $saved = file_put_contents($temporaryPath, $contents, LOCK_EX) !== false;
+        if ($saved) {
+            @chmod($temporaryPath, $mode);
+            $saved = @rename($temporaryPath, $path);
+        }
+    } finally {
+        if (is_file($temporaryPath)) {
+            @unlink($temporaryPath);
+        }
+    }
+
+    return $saved;
+}
+
+function saveFeedDocument(string $path, DOMDocument $document): bool
+{
+    $xml = $document->saveXML();
+
+    // Feeds are public, so Apache (which may run as another user) must be able to read them.
+    return is_string($xml) && writeFileAtomically($path, $xml, 0644);
+}
+
+/** Stops Apache from serving anything in the user's directory (used when an account is deleted). */
+function lockDownUserDirectory(string $username): bool
+{
+    $directory = userDirectory($username);
+
+    return is_dir($directory)
+        && writeFileAtomically($directory . DIRECTORY_SEPARATOR . '.htaccess', USER_ACCESS_FILE_DENY_ALL, 0644);
+}
+
+function channelOf(DOMDocument $document): ?DOMElement
+{
+    $root = $document->documentElement;
+    if (!$root instanceof DOMElement || $root->tagName !== 'rss') {
+        return null;
+    }
+
+    return childElement($root, 'channel');
+}
+
+function childElement(DOMElement $parent, string $name): ?DOMElement
+{
+    foreach ($parent->childNodes as $child) {
+        if ($child instanceof DOMElement && $child->tagName === $name) {
+            return $child;
+        }
+    }
+
+    return null;
+}
+
+function childText(DOMElement $parent, string $name): string
+{
+    $child = childElement($parent, $name);
+
+    return $child === null ? '' : $child->textContent;
+}
+
+function setChildText(DOMDocument $document, DOMElement $parent, string $name, string $text): void
+{
+    $element = childElement($parent, $name);
+    if ($element === null) {
+        $element = $document->createElement($name);
+        $parent->appendChild($element);
+    }
+    while ($element->firstChild !== null) {
+        $element->removeChild($element->firstChild);
+    }
+    $element->appendChild($document->createTextNode($text));
+}
+
+/** @return list<DOMElement> */
+function itemElements(DOMElement $channel): array
+{
+    $items = [];
+    foreach ($channel->childNodes as $child) {
+        if ($child instanceof DOMElement && $child->tagName === 'item') {
+            $items[] = $child;
+        }
+    }
+
+    return $items;
+}
+
+function findItemElement(DOMElement $channel, string $itemId): ?DOMElement
+{
+    foreach (itemElements($channel) as $item) {
+        if (childText($item, 'guid') === $itemId) {
+            return $item;
+        }
+    }
+
+    return null;
+}
+
+function buildItemElement(
+    DOMDocument $document,
+    string $itemId,
+    string $title,
+    string $link,
+    string $descriptionHtml,
+    string $pubDate
+): DOMElement {
+    $item = $document->createElement('item');
+    $fields = ['title' => $title, 'link' => $link, 'description' => $descriptionHtml, 'pubDate' => $pubDate];
+    foreach ($fields as $name => $value) {
+        if ($value === '') {
+            continue;
+        }
+        $element = $document->createElement($name);
+        $element->appendChild($document->createTextNode($value));
+        $item->appendChild($element);
+    }
+
+    $guid = $document->createElement('guid');
+    $guid->setAttribute('isPermaLink', 'false');
+    $guid->appendChild($document->createTextNode($itemId));
+    $item->appendChild($guid);
+
+    return $item;
+}
+
+function touchFeed(DOMDocument $document, DOMElement $channel): void
+{
+    setChildText($document, $channel, 'lastBuildDate', gmdate(DATE_RSS));
+}
+
+/**
+ * @return array{slug: string, title: string, link: string, description: string, updated: int, itemCount: int,
+ *     items: list<array{id: string, title: string, link: string, description: string, published: int}>}
+ */
+function parseFeedDocument(DOMDocument $document, string $slug, bool $withItems): array
+{
+    $channel = channelOf($document);
+    if ($channel === null) {
+        throw new RuntimeException('Feed document has no channel.');
+    }
+
+    $items = [];
+    $itemCount = 0;
+    foreach (itemElements($channel) as $item) {
+        $itemCount++;
+        if (!$withItems) {
+            continue;
+        }
+        $published = strtotime(childText($item, 'pubDate'));
+        $items[] = [
+            'id' => childText($item, 'guid'),
+            'title' => childText($item, 'title'),
+            'link' => childText($item, 'link'),
+            'description' => childText($item, 'description'),
+            'published' => $published === false ? 0 : $published,
+        ];
+    }
+
+    $updated = strtotime(childText($channel, 'lastBuildDate'));
+
+    return [
+        'slug' => $slug,
+        'title' => childText($channel, 'title'),
+        'link' => childText($channel, 'link'),
+        'description' => childText($channel, 'description'),
+        'updated' => $updated === false ? 0 : $updated,
+        'itemCount' => $itemCount,
+        'items' => $items,
+    ];
+}
+
+/** @return array{slug: string, title: string, link: string, description: string, updated: int, itemCount: int, items: list<array{id: string, title: string, link: string, description: string, published: int}>}|null */
+function readFeed(string $username, string $slug): ?array
+{
+    if (!validSlug($slug)) {
+        return null;
+    }
+    $document = loadFeedDocument(feedPath($username, $slug));
+    if ($document === null) {
+        return null;
+    }
+
+    return parseFeedDocument($document, $slug, true);
+}
+
+/** @return list<array{slug: string, title: string, link: string, description: string, updated: int, itemCount: int, items: list<array{id: string, title: string, link: string, description: string, published: int}>}> */
+function listFeeds(string $username): array
+{
+    $feeds = [];
+    foreach (feedSlugs($username) as $slug) {
+        $document = loadFeedDocument(feedPath($username, $slug));
+        if ($document !== null) {
+            $feeds[] = parseFeedDocument($document, $slug, false);
+        }
+    }
+    usort($feeds, static fn (array $a, array $b): int => strcasecmp($a['title'], $b['title']));
+
+    return $feeds;
+}
+
+/** @return 'ok'|'slug_taken'|'limit'|'error' */
+function createFeed(string $username, string $slug, string $title, string $link, string $description): string
+{
+    $status = withFeedsLock($username, static function () use ($username, $slug, $title, $link, $description): string {
+        if (count(feedSlugs($username)) >= maxFeedsPerUser()) {
+            return 'limit';
+        }
+        $path = feedPath($username, $slug);
+        // rename() silently replaces existing files, so check explicitly (we hold the lock).
+        if (file_exists($path)) {
+            return 'slug_taken';
+        }
+
+        return saveFeedDocument($path, newFeedDocument($title, $link, $description)) ? 'ok' : 'error';
+    });
+
+    return is_string($status) ? $status : 'error';
+}
+
+/**
+ * Updates a feed's channel fields and, when $newSlug differs, renames its file.
+ * Content is saved under the current name first, so a failed rename loses nothing.
+ *
+ * @return 'ok'|'slug_taken'|'error'
+ */
+function updateFeed(string $username, string $slug, string $newSlug, string $title, string $link, string $description): string
+{
+    $status = withFeedsLock($username, static function () use ($username, $slug, $newSlug, $title, $link, $description): string {
+        $path = feedPath($username, $slug);
+        $newPath = feedPath($username, $newSlug);
+        $document = loadFeedDocument($path);
+        $channel = $document === null ? null : channelOf($document);
+        if ($document === null || $channel === null) {
+            return 'error';
+        }
+        if ($newSlug !== $slug && file_exists($newPath)) {
+            return 'slug_taken';
+        }
+
+        setChildText($document, $channel, 'title', $title);
+        setChildText($document, $channel, 'link', $link);
+        setChildText($document, $channel, 'description', $description);
+        touchFeed($document, $channel);
+        if (!saveFeedDocument($path, $document)) {
+            return 'error';
+        }
+
+        return $newSlug === $slug || @rename($path, $newPath) ? 'ok' : 'error';
+    });
+
+    return is_string($status) ? $status : 'error';
+}
+
+function deleteFeed(string $username, string $slug): bool
+{
+    return withFeedsLock($username, static function () use ($username, $slug): bool {
+        $path = feedPath($username, $slug);
+
+        return is_file($path) && @unlink($path);
+    }) === true;
+}
+
+function createItem(string $username, string $slug, string $title, string $link, string $descriptionHtml): ?string
+{
+    $itemId = withFeedsLock($username, static function () use ($username, $slug, $title, $link, $descriptionHtml): ?string {
+        $path = feedPath($username, $slug);
+        $document = loadFeedDocument($path);
+        $channel = $document === null ? null : channelOf($document);
+        if ($document === null || $channel === null) {
+            return null;
+        }
+
+        $items = itemElements($channel);
+        $itemId = bin2hex(random_bytes(8));
+        $item = buildItemElement($document, $itemId, $title, $link, $descriptionHtml, gmdate(DATE_RSS));
+        // Newest first: readers sort by pubDate, and humans reading the XML expect it.
+        $channel->insertBefore($item, $items[0] ?? null);
+        // Rolling feed: items are stored newest first, so drop from the end once over the cap.
+        foreach (array_slice(array_merge([$item], $items), maxItemsPerFeed()) as $evicted) {
+            $channel->removeChild($evicted);
+        }
+        touchFeed($document, $channel);
+
+        return saveFeedDocument($path, $document) ? $itemId : null;
+    });
+
+    return is_string($itemId) ? $itemId : null;
+}
+
+function updateItem(string $username, string $slug, string $itemId, string $title, string $link, string $descriptionHtml): bool
+{
+    return withFeedsLock($username, static function () use ($username, $slug, $itemId, $title, $link, $descriptionHtml): bool {
+        $path = feedPath($username, $slug);
+        $document = loadFeedDocument($path);
+        $channel = $document === null ? null : channelOf($document);
+        $existing = $channel === null ? null : findItemElement($channel, $itemId);
+        if ($document === null || $channel === null || $existing === null) {
+            return false;
+        }
+
+        $pubDate = childText($existing, 'pubDate');
+        $replacement = buildItemElement(
+            $document,
+            $itemId,
+            $title,
+            $link,
+            $descriptionHtml,
+            $pubDate === '' ? gmdate(DATE_RSS) : $pubDate
+        );
+        $channel->replaceChild($replacement, $existing);
+        touchFeed($document, $channel);
+
+        return saveFeedDocument($path, $document);
+    }) === true;
+}
+
+function deleteItem(string $username, string $slug, string $itemId): bool
+{
+    return withFeedsLock($username, static function () use ($username, $slug, $itemId): bool {
+        $path = feedPath($username, $slug);
+        $document = loadFeedDocument($path);
+        $channel = $document === null ? null : channelOf($document);
+        $existing = $channel === null ? null : findItemElement($channel, $itemId);
+        if ($document === null || $channel === null || $existing === null) {
+            return false;
+        }
+
+        $channel->removeChild($existing);
+        touchFeed($document, $channel);
+
+        return saveFeedDocument($path, $document);
+    }) === true;
+}
+
+function isHttpUrl(string $value): bool
+{
+    if (filter_var($value, FILTER_VALIDATE_URL) === false) {
+        return false;
+    }
+    $scheme = parse_url($value, PHP_URL_SCHEME);
+
+    return is_string($scheme) && in_array(strtolower($scheme), ['http', 'https'], true);
+}
+
+function textFieldError(string $value, string $label, int $maxBytes, bool $required, bool $singleLine): ?string
+{
+    if ($value === '') {
+        return $required ? $label . ' is required.' : null;
+    }
+    if (preg_match('//u', $value) !== 1) {
+        return $label . ' must be valid UTF-8 text.';
+    }
+    // XML 1.0 cannot carry most control characters, so reject them up front.
+    $forbidden = $singleLine
+        ? '/[\x00-\x1F\x7F\x{FFFE}\x{FFFF}]/u'
+        : '/[\x00-\x08\x0B\x0C\x0E-\x1F\x7F\x{FFFE}\x{FFFF}]/u';
+    if (preg_match($forbidden, $value) === 1) {
+        return $label . ' contains characters that are not allowed.';
+    }
+    if (strlen($value) > $maxBytes) {
+        return $label . ' is too long (at most ' . $maxBytes . ' bytes).';
+    }
+
+    return null;
+}
+
+function webAddressError(string $value, string $label, bool $required): ?string
+{
+    $problem = textFieldError($value, $label, FEED_LINK_MAX_BYTES, $required, true);
+    if ($problem !== null || $value === '') {
+        return $problem;
+    }
+
+    return isHttpUrl($value) ? null : $label . ' must be a full address starting with http:// or https://.';
+}
+
+/** @return array<string, string> */
+function feedFieldErrors(string $slug, string $title, string $link, string $description): array
+{
+    $errors = [];
+    $problems = [
+        'slug' => slugError($slug),
+        'title' => textFieldError($title, 'The title', FEED_TITLE_MAX_BYTES, true, true),
+        'link' => webAddressError($link, 'The link', true),
+        'description' => textFieldError($description, 'The description', FEED_DESCRIPTION_MAX_BYTES, true, false),
+    ];
+    foreach ($problems as $field => $problem) {
+        if ($problem !== null) {
+            $errors[$field] = $problem;
+        }
+    }
+
+    return $errors;
+}
+
+/** @return array<string, string> */
+function itemFieldErrors(string $title, string $link, string $rawDescription): array
+{
+    $errors = [];
+    $problems = [
+        'title' => textFieldError($title, 'The title', FEED_TITLE_MAX_BYTES, true, true),
+        'link' => webAddressError($link, 'The link', false),
+        'description' => textFieldError($rawDescription, 'The description', ITEM_DESCRIPTION_INPUT_MAX_BYTES, false, false),
+    ];
+    foreach ($problems as $field => $problem) {
+        if ($problem !== null) {
+            $errors[$field] = $problem;
+        }
+    }
+
+    return $errors;
+}
+
+/**
+ * Reduces user-supplied item markup to a small whitelist of tags. Parsing uses
+ * PHP's HTML5 parser; output is rebuilt from scratch rather than serialized, so
+ * only whitelisted tags and a validated http(s) href on <a> can survive.
+ * Without block tags, newlines become <br>; with them, whitespace is collapsed.
+ */
+function sanitizeItemHtml(string $html): string
+{
+    $html = trim(str_replace(["\r\n", "\r"], "\n", $html));
+    if ($html === '') {
+        return '';
+    }
+
+    $document = \Dom\HTMLDocument::createFromString(
+        '<!DOCTYPE html><html><body>' . $html . '</body></html>',
+        LIBXML_NOERROR,
+        'UTF-8'
+    );
+    $body = $document->body;
+    if ($body === null) {
+        return '';
+    }
+
+    $hasBlocks = preg_match('/<\s*(?:p|ul|ol|li)\b/i', $html) === 1;
+
+    return trim(sanitizeChildren($body, $hasBlocks));
+}
+
+function sanitizeChildren(\Dom\Node $parent, bool $hasBlocks): string
+{
+    $parentName = $parent instanceof \Dom\Element ? strtolower($parent->localName) : '';
+    $output = '';
+
+    foreach ($parent->childNodes as $node) {
+        if ($node instanceof \Dom\Text) {
+            $text = $node->data;
+            if ($hasBlocks) {
+                $text = preg_replace('/\s+/u', ' ', $text) ?? '';
+                if (trim($text) === '' && in_array($parentName, ['body', 'ul', 'ol'], true)) {
+                    continue;
+                }
+                $output .= escape($text);
+            } else {
+                $output .= str_replace("\n", '<br>', escape($text));
+            }
+            continue;
+        }
+        if (!$node instanceof \Dom\Element) {
+            continue;
+        }
+
+        $name = strtolower($node->localName);
+        if ($node->namespaceURI !== 'http://www.w3.org/1999/xhtml' || in_array($name, ITEM_DROPPED_TAGS, true)) {
+            continue;
+        }
+
+        if ($name === 'br') {
+            $output .= '<br>';
+            continue;
+        }
+
+        $inner = sanitizeChildren($node, $hasBlocks);
+        if ($name === 'a') {
+            $href = trim($node->getAttribute('href'));
+            $output .= isHttpUrl($href) && strlen($href) <= FEED_LINK_MAX_BYTES
+                ? '<a href="' . escape($href) . '">' . $inner . '</a>'
+                : $inner;
+        } elseif (in_array($name, ITEM_ALLOWED_TAGS, true)) {
+            $output .= '<' . $name . '>' . $inner . '</' . $name . '>';
+        } else {
+            $output .= $inner;
+        }
+    }
+
+    return $output;
+}
+
+/** Turns stored description markup back into what the user would type in the edit form. */
+function itemDescriptionForEditing(string $storedHtml): string
+{
+    if (preg_match('/<\s*(?:p|ul|ol|li)\b/i', $storedHtml) === 1) {
+        return $storedHtml;
+    }
+
+    return str_replace('<br>', "\n", $storedHtml);
+}
+
+/** Plain-text excerpt of stored description markup for list rows (not HTML-escaped). */
+function itemExcerpt(string $storedHtml, int $maxCharacters = 160): string
+{
+    $text = html_entity_decode(strip_tags(str_replace('<', ' <', $storedHtml)), ENT_QUOTES | ENT_HTML5, 'UTF-8');
+    $text = trim(preg_replace('/\s+/u', ' ', $text) ?? '');
+    if (preg_match('/\A.{0,' . $maxCharacters . '}/su', $text, $matches) !== 1 || $matches[0] === $text) {
+        return $text;
+    }
+
+    return rtrim($matches[0]) . '…';
+}
+
+/**
+ * @param array<string, string> $errors
+ * @param array<string, string> $values
+ * @return array{view: string, errors: array<string, string>, values: array<string, string>, slug: string, itemId: string}
+ */
+function feedActionResult(string $view, array $errors, array $values, string $slug, string $itemId): array
+{
+    return ['view' => $view, 'errors' => $errors, 'values' => $values, 'slug' => $slug, 'itemId' => $itemId];
+}
+
+/**
+ * Handles one signed-in feed POST action. Successful actions flash a message and
+ * redirect (never returning); otherwise the view and form state to re-render are returned.
+ *
+ * @return array{view: string, errors: array<string, string>, values: array<string, string>, slug: string, itemId: string}
+ */
+function handleFeedAction(string $action, string $username): array
+{
+    $slug = postString('feed');
+    $itemId = postString('item');
+    $title = trim(postString('title'));
+    $link = trim(postString('link'));
+    $description = trim(postString('description'));
+    // 'feed' names the feed being acted on; 'slug' is the (new) file name the user typed.
+    $newSlug = trim(postString('slug'));
+    $values = ['slug' => $newSlug, 'title' => $title, 'link' => $link, 'description' => $description];
+
+    if ($action === 'create_feed') {
+        $errors = feedFieldErrors($newSlug, $title, $link, $description);
+        if ($errors === []) {
+            $status = createFeed($username, $newSlug, $title, $link, $description);
+            if ($status === 'ok') {
+                recordEvent('feed_created', $username);
+                flash('success', 'Feed created. Add your first item below.');
+                redirect('feed', ['feed' => $newSlug]);
+            }
+            if ($status === 'slug_taken') {
+                $errors['slug'] = 'You already have a feed with that slug. Choose another.';
+            } elseif ($status === 'limit') {
+                $errors['form'] = 'You can have at most ' . maxFeedsPerUser() . ' feeds. Delete one before creating another.';
+            } else {
+                $errors['form'] = 'The feed could not be saved. Please try again.';
+                recordEvent('feed_create_error', $username);
+            }
+        }
+
+        return feedActionResult('feed-new', $errors, $values, '', '');
+    }
+
+    $feed = readFeed($username, $slug);
+    if ($feed === null) {
+        flash('error', 'That feed could not be found.');
+        redirect();
+    }
+
+    if ($action === 'update_feed') {
+        $errors = feedFieldErrors($newSlug, $title, $link, $description);
+        if ($errors === []) {
+            $status = updateFeed($username, $slug, $newSlug, $title, $link, $description);
+            if ($status === 'ok') {
+                recordEvent($newSlug === $slug ? 'feed_updated' : 'feed_renamed', $username);
+                flash('success', 'Feed details saved.');
+                redirect('feed', ['feed' => $newSlug]);
+            }
+            if ($status === 'slug_taken') {
+                $errors['slug'] = 'You already have a feed with that slug. Choose another.';
+            } else {
+                $errors['form'] = 'The feed could not be saved. Please try again.';
+                recordEvent('feed_update_error', $username);
+            }
+        }
+
+        return feedActionResult('feed-edit', $errors, $values, $slug, '');
+    }
+
+    if ($action === 'delete_feed') {
+        if (deleteFeed($username, $slug)) {
+            recordEvent('feed_deleted', $username);
+            flash('success', 'Feed deleted.');
+            redirect();
+        }
+        recordEvent('feed_delete_error', $username);
+
+        return feedActionResult('feed-edit', ['form' => 'The feed could not be deleted. Please try again.'], [], $slug, '');
+    }
+
+    if ($action === 'create_item') {
+        $errors = itemFieldErrors($title, $link, $description);
+        $descriptionHtml = '';
+        if ($errors === []) {
+            $descriptionHtml = sanitizeItemHtml($description);
+            if (strlen($descriptionHtml) > ITEM_DESCRIPTION_MAX_BYTES) {
+                $errors['description'] = 'The description is too long (at most ' . ITEM_DESCRIPTION_MAX_BYTES . ' bytes).';
+            }
+        }
+        if ($errors === []) {
+            if (createItem($username, $slug, $title, $link, $descriptionHtml) !== null) {
+                recordEvent('item_created', $username);
+                flash('success', 'Item added.');
+                redirect('feed', ['feed' => $slug]);
+            }
+            $errors['form'] = 'The item could not be saved. Please try again.';
+            recordEvent('item_create_error', $username);
+        }
+
+        return feedActionResult('feed', $errors, $values, $slug, '');
+    }
+
+    $itemExists = false;
+    foreach ($feed['items'] as $item) {
+        if ($item['id'] === $itemId) {
+            $itemExists = true;
+            break;
+        }
+    }
+    if (!validItemId($itemId) || !$itemExists) {
+        flash('error', 'That item could not be found.');
+        redirect('feed', ['feed' => $slug]);
+    }
+
+    if ($action === 'update_item') {
+        $errors = itemFieldErrors($title, $link, $description);
+        $descriptionHtml = '';
+        if ($errors === []) {
+            $descriptionHtml = sanitizeItemHtml($description);
+            if (strlen($descriptionHtml) > ITEM_DESCRIPTION_MAX_BYTES) {
+                $errors['description'] = 'The description is too long (at most ' . ITEM_DESCRIPTION_MAX_BYTES . ' bytes).';
+            }
+        }
+        if ($errors === []) {
+            if (updateItem($username, $slug, $itemId, $title, $link, $descriptionHtml)) {
+                recordEvent('item_updated', $username);
+                flash('success', 'Item saved.');
+                redirect('feed', ['feed' => $slug]);
+            }
+            $errors['form'] = 'The item could not be saved. Please try again.';
+            recordEvent('item_update_error', $username);
+        }
+
+        return feedActionResult('item-edit', $errors, $values, $slug, $itemId);
+    }
+
+    // delete_item
+    if (deleteItem($username, $slug, $itemId)) {
+        recordEvent('item_deleted', $username);
+        flash('success', 'Item deleted.');
+        redirect('feed', ['feed' => $slug]);
+    }
+    recordEvent('item_delete_error', $username);
+
+    return feedActionResult('feed', ['form' => 'The item could not be deleted. Please try again.'], [], $slug, '');
+}

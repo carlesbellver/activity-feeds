@@ -935,7 +935,9 @@ $wideCard = in_array($view, ['home', 'feed', 'item-edit'], true);
                 <header class="form-header">
                     <p class="eyebrow"><?= $view === 'signup' ? 'Get started' : 'Member access' ?></p>
                     <h2><?= $view === 'signup' ? 'Create your account' : 'Sign in to continue' ?></h2>
-                    <p><?= $view === 'signup' ? 'Choose a username and a strong password.' : 'Enter the details you used when you signed up.' ?></p>
+                    <?php if ($view === 'signup'): ?>
+                        <p>Choose a username and a strong password.</p>
+                    <?php endif; ?>
                 </header>
 
                 <?php if (is_array($flash)): ?>

@@ -178,7 +178,7 @@ $itemHelp = 'Optional. Basic formatting allowed: b, strong, i, em, p, br, ul, ol
     </nav>
     <header class="page-header">
         <div>
-            <h2 class="page-title"><?= escape($feed['title']) ?></h2>
+            <h2 class="page-title"><a href="<?= escape(publicFeedUrl((string) $_SESSION['username'], $feed['slug'])) ?>" title="Open the XML feed"><?= escape($feed['title']) ?></a></h2>
             <?php if ($feed['description'] !== ''): ?>
                 <p class="lede"><?= escape($feed['description']) ?></p>
             <?php endif; ?>

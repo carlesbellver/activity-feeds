@@ -1,6 +1,20 @@
-# Small PHP web app starter
+# Activity Feeds
 
-A lightweight, dependency-free PHP 8.5 starter for DreamHost shared hosting. It provides signup, login, logout, per-user data directories, CSRF protection, secure password hashing, ALTCHA proof-of-work verification for signup, a restrictive Content Security Policy, and a responsive CSS Grid interface.
+A lightweight, dependency-free PHP app for maintaining user activity feeds in RSS 2.0 format.
+Useful for sharing things like which books you read, trails you hiked, etc.
+
+## "release/activity-feeds" branch
+
+The "release/activity-feeds" branch has the full app. It was built upon
+the main branch.
+
+## "main" branch and tag "start-here"
+
+This is a starting point for new sites that require user login.
+
+It provides signup, login, logout, per-user data directories, CSRF protection,
+secure password hashing, ALTCHA proof-of-work verification for signup, a
+restrictive Content Security Policy, and a responsive CSS Grid interface.
 
 ## Requirements
 

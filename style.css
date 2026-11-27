@@ -275,3 +275,14 @@ a.button { text-decoration: none; }
 @media (prefers-reduced-motion: reduce) {
     *, *::before, *::after { scroll-behavior: auto !important; transition: none !important; }
 }
+
+.code-example {
+    margin: 0 0 1rem;
+    padding: .85rem 1rem;
+    overflow-x: auto;
+    border: 1px solid var(--line);
+    border-radius: .45rem;
+    background: rgba(0, 0, 0, .04);
+    font-size: .8rem;
+    line-height: 1.55;
+}

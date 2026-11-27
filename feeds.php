@@ -7,13 +7,19 @@ declare(strict_types=1);
  * Each feed is one RSS 2.0 XML file at <user>/<slug>.xml, served directly by
  * Apache (so it handles ETag, Last-Modified, and 304 responses itself). The slug
  * only ever contains [a-z0-9_-], so user text cannot escape the user directory.
- * Requires the helpers and constants defined in index.php (escape, userDirectory,
- * flash, redirect, recordEvent, USER_ACCESS_FILE_DENY_ALL).
+ * Requires accounts.php (escape, userDirectory, recordEvent), plus the helpers and constants
+ * defined in index.php (flash, redirect, USER_ACCESS_FILE_DENY_ALL) for the web-only functions.
  */
 
-const FEED_ACTIONS = ['create_feed', 'update_feed', 'delete_feed', 'create_item', 'update_item', 'delete_item'];
+const FEED_ACTIONS = [
+    'create_feed', 'update_feed', 'delete_feed', 'create_item', 'update_item', 'delete_item',
+    'enable_api_key', 'disable_api_key',
+];
 const FEED_VIEWS = ['feed-new', 'feed-edit', 'feed', 'item-edit'];
 const FEEDS_LOCK_FILE = '.feeds.lock';
+// Per-feed API key files hold only the random secret: <user>/.key-<slug> (mode 0600, never served).
+const API_KEY_FILE_PREFIX = '.key-';
+const API_KEY_SECRET_PATTERN = '[a-f0-9]{48}';
 const FEED_SLUG_MAX_BYTES = 64;
 const DEFAULT_MAX_FEEDS_PER_USER = 50;
 const DEFAULT_MAX_ITEMS_PER_FEED = 100;
@@ -133,6 +139,18 @@ function publicFeedUrl(string $username, string $slug): string
     return ($https ? 'https' : 'http') . '://' . $host . $basePath . '/' . strtolower($username) . '/' . $slug . '.xml';
 }
 
+function apiUrl(): string
+{
+    $https = !empty($_SERVER['HTTPS']) && $_SERVER['HTTPS'] !== 'off';
+    $host = (string) ($_SERVER['HTTP_HOST'] ?? '');
+    if (preg_match('/\A[a-z0-9.\-:\[\]]{1,255}\z/i', $host) !== 1) {
+        $host = 'localhost';
+    }
+    $basePath = rtrim(str_replace('\\', '/', dirname($_SERVER['SCRIPT_NAME'] ?? '/')), '/');
+
+    return ($https ? 'https' : 'http') . '://' . $host . $basePath . '/api.php';
+}
+
 /**
  * Runs $callback while holding an exclusive lock on the user's feeds, so that
  * read-modify-write cycles cannot overwrite each other. Returns null on failure.
@@ -232,8 +250,87 @@ function lockDownUserDirectory(string $username): bool
 {
     $directory = userDirectory($username);
 
-    return is_dir($directory)
-        && writeFileAtomically($directory . DIRECTORY_SEPARATOR . '.htaccess', USER_ACCESS_FILE_DENY_ALL, 0644);
+    if (!is_dir($directory)) {
+        return false;
+    }
+    // Take the item API offline too: without its key file a deleted account can no longer post.
+    foreach (@scandir($directory) ?: [] as $entry) {
+        if (str_starts_with($entry, API_KEY_FILE_PREFIX)) {
+            @unlink($directory . DIRECTORY_SEPARATOR . $entry);
+        }
+    }
+
+    return writeFileAtomically($directory . DIRECTORY_SEPARATOR . '.htaccess', USER_ACCESS_FILE_DENY_ALL, 0644);
+}
+
+function apiKeyPath(string $username, string $slug): string
+{
+    // Callers pass only slugs accepted by validSlug(); it allows neither dots nor slashes.
+    return userDirectory($username) . DIRECTORY_SEPARATOR . API_KEY_FILE_PREFIX . $slug;
+}
+
+/** Returns the feed's stored API secret, or null when API access is not enabled. */
+function readApiKey(string $username, string $slug): ?string
+{
+    if (!validSlug($slug)) {
+        return null;
+    }
+    $contents = @file_get_contents(apiKeyPath($username, $slug));
+    $secret = is_string($contents) ? trim($contents) : '';
+
+    return preg_match('/\A' . API_KEY_SECRET_PATTERN . '\z/', $secret) === 1 ? $secret : null;
+}
+
+/** Writes a fresh random secret (enabling API access, or replacing the old key). */
+function createApiKey(string $username, string $slug): bool
+{
+    return withFeedsLock($username, static function () use ($username, $slug): bool {
+        if (!is_file(feedPath($username, $slug))) {
+            return false;
+        }
+
+        return writeFileAtomically(apiKeyPath($username, $slug), bin2hex(random_bytes(24)) . "\n", 0600);
+    }) === true;
+}
+
+function deleteApiKey(string $username, string $slug): bool
+{
+    return withFeedsLock($username, static function () use ($username, $slug): bool {
+        $path = apiKeyPath($username, $slug);
+
+        return !file_exists($path) || @unlink($path);
+    }) === true;
+}
+
+/** The token a client sends: it names the user and feed so the server can find the key file directly. */
+function apiToken(string $username, string $slug, string $secret): string
+{
+    return strtolower($username) . '.' . $slug . '.' . $secret;
+}
+
+/**
+ * Resolves an API token to the user and feed it grants access to, or null for any
+ * problem (malformed, unknown user or feed, API disabled, wrong secret). Callers must
+ * not reveal which of those it was.
+ *
+ * @return array{username: string, slug: string}|null
+ */
+function findFeedForApiToken(string $token): ?array
+{
+    $pattern = '/\A([a-zA-Z][a-zA-Z0-9_-]{2,31})\.([a-z0-9_-]{1,' . FEED_SLUG_MAX_BYTES . '})\.(' . API_KEY_SECRET_PATTERN . ')\z/';
+    if (preg_match($pattern, $token, $matches) !== 1 || usernameError($matches[1]) !== null) {
+        hash_equals(str_repeat('0', 48), str_repeat('1', 48));
+        return null;
+    }
+
+    [, $username, $slug, $secret] = $matches;
+    $stored = readApiKey($username, $slug);
+    // Always compare something so unknown and known feeds take about the same time.
+    if (!hash_equals($stored ?? str_repeat('0', 48), $secret) || $stored === null) {
+        return null;
+    }
+
+    return ['username' => strtolower($username), 'slug' => $slug];
 }
 
 function channelOf(DOMDocument $document): ?DOMElement
@@ -450,7 +547,19 @@ function updateFeed(string $username, string $slug, string $newSlug, string $tit
             return 'error';
         }
 
-        return $newSlug === $slug || @rename($path, $newPath) ? 'ok' : 'error';
+        if ($newSlug === $slug) {
+            return 'ok';
+        }
+        if (!@rename($path, $newPath)) {
+            return 'error';
+        }
+        // The API token embeds the slug, so the key file follows the feed; the secret is unchanged.
+        $keyPath = apiKeyPath($username, $slug);
+        if (is_file($keyPath)) {
+            @rename($keyPath, apiKeyPath($username, $newSlug));
+        }
+
+        return 'ok';
     });
 
     return is_string($status) ? $status : 'error';
@@ -461,7 +570,12 @@ function deleteFeed(string $username, string $slug): bool
     return withFeedsLock($username, static function () use ($username, $slug): bool {
         $path = feedPath($username, $slug);
 
-        return is_file($path) && @unlink($path);
+        if (!is_file($path) || !@unlink($path)) {
+            return false;
+        }
+        @unlink(apiKeyPath($username, $slug));
+
+        return true;
     }) === true;
 }
 
@@ -614,6 +728,26 @@ function itemFieldErrors(string $title, string $link, string $rawDescription): a
     }
 
     return $errors;
+}
+
+/**
+ * Validates raw item fields and sanitizes the description. Shared by the web forms
+ * and the API so both enforce the same rules.
+ *
+ * @return array{errors: array<string, string>, html: string}
+ */
+function prepareItem(string $title, string $link, string $rawDescription): array
+{
+    $errors = itemFieldErrors($title, $link, $rawDescription);
+    $descriptionHtml = '';
+    if ($errors === []) {
+        $descriptionHtml = sanitizeItemHtml($rawDescription);
+        if (strlen($descriptionHtml) > ITEM_DESCRIPTION_MAX_BYTES) {
+            $errors['description'] = 'The description is too long (at most ' . ITEM_DESCRIPTION_MAX_BYTES . ' bytes).';
+        }
+    }
+
+    return ['errors' => $errors, 'html' => $descriptionHtml];
 }
 
 /**
@@ -790,6 +924,26 @@ function handleFeedAction(string $action, string $username): array
         return feedActionResult('feed-edit', $errors, $values, $slug, '');
     }
 
+    if ($action === 'enable_api_key') {
+        if (createApiKey($username, $slug)) {
+            recordEvent('api_key_created', $username);
+            flash('success', 'API key ready. Any earlier key for this feed no longer works.');
+        } else {
+            flash('error', 'The API key could not be created. Please try again.');
+        }
+        redirect('feed-edit', ['feed' => $slug]);
+    }
+
+    if ($action === 'disable_api_key') {
+        if (deleteApiKey($username, $slug)) {
+            recordEvent('api_key_deleted', $username);
+            flash('success', 'API access turned off for this feed.');
+        } else {
+            flash('error', 'The API key could not be removed. Please try again.');
+        }
+        redirect('feed-edit', ['feed' => $slug]);
+    }
+
     if ($action === 'delete_feed') {
         if (deleteFeed($username, $slug)) {
             recordEvent('feed_deleted', $username);
@@ -802,14 +956,7 @@ function handleFeedAction(string $action, string $username): array
     }
 
     if ($action === 'create_item') {
-        $errors = itemFieldErrors($title, $link, $description);
-        $descriptionHtml = '';
-        if ($errors === []) {
-            $descriptionHtml = sanitizeItemHtml($description);
-            if (strlen($descriptionHtml) > ITEM_DESCRIPTION_MAX_BYTES) {
-                $errors['description'] = 'The description is too long (at most ' . ITEM_DESCRIPTION_MAX_BYTES . ' bytes).';
-            }
-        }
+        ['errors' => $errors, 'html' => $descriptionHtml] = prepareItem($title, $link, $description);
         if ($errors === []) {
             if (createItem($username, $slug, $title, $link, $descriptionHtml) !== null) {
                 recordEvent('item_created', $username);
@@ -836,14 +983,7 @@ function handleFeedAction(string $action, string $username): array
     }
 
     if ($action === 'update_item') {
-        $errors = itemFieldErrors($title, $link, $description);
-        $descriptionHtml = '';
-        if ($errors === []) {
-            $descriptionHtml = sanitizeItemHtml($description);
-            if (strlen($descriptionHtml) > ITEM_DESCRIPTION_MAX_BYTES) {
-                $errors['description'] = 'The description is too long (at most ' . ITEM_DESCRIPTION_MAX_BYTES . ' bytes).';
-            }
-        }
+        ['errors' => $errors, 'html' => $descriptionHtml] = prepareItem($title, $link, $description);
         if ($errors === []) {
             if (updateItem($username, $slug, $itemId, $title, $link, $descriptionHtml)) {
                 recordEvent('item_updated', $username);

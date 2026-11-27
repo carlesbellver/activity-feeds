@@ -144,7 +144,7 @@ $itemHelp = 'Optional. Basic formatting allowed: b, strong, i, em, p, br, ul, ol
         <input type="hidden" name="action" value="update_feed">
         <input type="hidden" name="feed" value="<?= escape($feed['slug']) ?>">
         <?php renderField('feed-title', 'title', 'Title', $detailValues['title'] ?? '', $fieldErrors['title'] ?? null, 'The name readers see.', FEED_TITLE_MAX_BYTES, false, true); ?>
-        <?php renderField('feed-slug', 'slug', 'Slug', $detailValues['slug'] ?? '', $fieldErrors['slug'] ?? null, 'Changing the slug moves the feed to a new address. Readers subscribed to the old address will stop receiving updates.', FEED_SLUG_MAX_BYTES, false, true, false, ['autocapitalize' => 'none', 'spellcheck' => 'false']); ?>
+        <?php renderField('feed-slug', 'slug', 'Slug', $detailValues['slug'] ?? '', $fieldErrors['slug'] ?? null, 'Changing the slug moves the feed to a new address. Readers subscribed to the old address will stop receiving updates, and any API key prefix changes too.', FEED_SLUG_MAX_BYTES, false, true, false, ['autocapitalize' => 'none', 'spellcheck' => 'false']); ?>
         <?php renderSlugAddress('feed-slug', (string) $_SESSION['username'], $detailValues['slug'] ?? ''); ?>
         <?php renderField('feed-link', 'link', 'Website address', $detailValues['link'] ?? '', $fieldErrors['link'] ?? null, 'Starts with http:// or https://.', FEED_LINK_MAX_BYTES, false, true); ?>
         <?php renderField('feed-description', 'description', 'Description', $detailValues['description'] ?? '', $fieldErrors['description'] ?? null, 'One or two sentences about what this feed covers.', FEED_DESCRIPTION_MAX_BYTES, true, true); ?>
@@ -158,6 +158,47 @@ $itemHelp = 'Optional. Basic formatting allowed: b, strong, i, em, p, br, ul, ol
             <input id="public-feed-url" type="text" value="<?= escape($publicUrl) ?>" readonly aria-label="Public feed address">
             <button class="button button-small button-secondary" type="button" data-copy-from="public-feed-url">Copy</button>
         </div>
+    </section>
+
+    <?php
+    $apiSecret = readApiKey((string) $_SESSION['username'], $feed['slug']);
+    $apiToken = $apiSecret === null ? '' : apiToken((string) $_SESSION['username'], $feed['slug'], $apiSecret);
+    ?>
+    <section class="feed-address" aria-labelledby="api-heading">
+        <h3 id="api-heading">Add items by API</h3>
+        <p>Scripts can add items to this feed with an HTTP POST. The key below works for this feed only and can do nothing but add items. Keep it secret, and regenerate it if it leaks.</p>
+        <?php if ($apiSecret === null): ?>
+            <form method="post" action="<?= escape(feedPageUrl('feed-edit', $feed['slug'])) ?>">
+                <input type="hidden" name="csrf_token" value="<?= escape(csrfToken()) ?>">
+                <input type="hidden" name="action" value="enable_api_key">
+                <input type="hidden" name="feed" value="<?= escape($feed['slug']) ?>">
+                <button class="button button-small button-secondary" type="submit">Enable API access</button>
+            </form>
+        <?php else: ?>
+            <div class="copy-field">
+                <input id="api-key" type="text" value="<?= escape($apiToken) ?>" readonly aria-label="API key">
+                <button class="button button-small button-secondary" type="button" data-copy-from="api-key">Copy</button>
+            </div>
+            <p>Example (<code>link</code> and <code>description</code> are optional; <code>description</code> may use simple HTML):</p>
+            <pre class="code-example"><?= escape("curl -X POST " . apiUrl() . " \\\n  -d key=" . $apiToken . " \\\n  -d title=\"Finished reading Dune\" \\\n  -d link=https://example.com/dune \\\n  -d description=\"Loved it.\"") ?></pre>
+            <p>You can also send <code>Authorization: Bearer &lt;key&gt;</code> and a JSON body. Changing this feed's slug changes the key's prefix, so update your scripts if you rename it.</p>
+            <div class="row-actions">
+                <form method="post" action="<?= escape(feedPageUrl('feed-edit', $feed['slug'])) ?>"
+                      data-confirm="Generate a new key? The current key will stop working immediately.">
+                    <input type="hidden" name="csrf_token" value="<?= escape(csrfToken()) ?>">
+                    <input type="hidden" name="action" value="enable_api_key">
+                    <input type="hidden" name="feed" value="<?= escape($feed['slug']) ?>">
+                    <button class="button button-small button-secondary" type="submit">Regenerate key</button>
+                </form>
+                <form method="post" action="<?= escape(feedPageUrl('feed-edit', $feed['slug'])) ?>"
+                      data-confirm="Turn off API access? Scripts using this key will stop working.">
+                    <input type="hidden" name="csrf_token" value="<?= escape(csrfToken()) ?>">
+                    <input type="hidden" name="action" value="disable_api_key">
+                    <input type="hidden" name="feed" value="<?= escape($feed['slug']) ?>">
+                    <button class="button button-small button-danger" type="submit">Disable</button>
+                </form>
+            </div>
+        <?php endif; ?>
     </section>
 
     <section class="account-deletion" aria-labelledby="delete-feed-heading">

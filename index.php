@@ -2,6 +2,7 @@
 declare(strict_types=1);
 
 require_once __DIR__ . '/config.php';
+require_once __DIR__ . '/accounts.php';
 require_once __DIR__ . '/feeds.php';
 
 if (PHP_VERSION_ID < 80500) {
@@ -76,9 +77,6 @@ Options -Indexes
 </IfModule>
 
 HTACCESS;
-const RESERVED_USERNAMES = [
-    'logs', 'index.php', 'config.php', 'style.css', 'readme.md',
-];
 
 /** @param array<string, string> $parameters Extra query parameters, such as the feed to show. */
 function redirect(string $view = '', array $parameters = []): void
@@ -106,11 +104,6 @@ function logoutAndRedirect(): void
     }
     session_destroy();
     redirect();
-}
-
-function escape(string $value): string
-{
-    return htmlspecialchars($value, ENT_QUOTES | ENT_SUBSTITUTE, 'UTF-8');
 }
 
 function csrfToken(): string
@@ -271,30 +264,6 @@ function validAltchaPayload(mixed $encodedPayload): bool
 
     return $derivedKey !== false
         && hash_equals($parameters['keySignature'], altchaHmac('key-signature', $derivedKey));
-}
-
-function usernameError(string $username): ?string
-{
-    if (!preg_match('/\A[a-zA-Z][a-zA-Z0-9_-]{2,31}\z/', $username)) {
-        return 'Use 3–32 characters: start with a letter, then use letters, numbers, hyphens, or underscores.';
-    }
-
-    if (in_array(strtolower($username), RESERVED_USERNAMES, true)) {
-        return 'That username is reserved.';
-    }
-
-    return null;
-}
-
-function userDirectory(string $username): string
-{
-    // usernameError() prevents slashes, dots, and traversal sequences.
-    return USER_ROOT . DIRECTORY_SEPARATOR . strtolower($username);
-}
-
-function ensureLogDirectory(): bool
-{
-    return is_dir(LOG_DIR) || @mkdir(LOG_DIR, 0750, true) || is_dir(LOG_DIR);
 }
 
 function maxFailedLoginAttempts(): int
@@ -525,22 +494,6 @@ function deletedAccountExists(string $username): bool
     fclose($handle);
 
     return $requestedAt !== null;
-}
-
-function recordEvent(string $event, string $username): void
-{
-    if (!ensureLogDirectory()) {
-        return;
-    }
-
-    $entry = sprintf(
-        "%s\t%s\t%s\t%s\n",
-        gmdate('c'),
-        preg_replace('/[^a-z_]/', '', $event),
-        strtolower($username),
-        $_SERVER['REMOTE_ADDR'] ?? 'unknown'
-    );
-    @file_put_contents(LOG_DIR . '/auth.log', $entry, FILE_APPEND | LOCK_EX);
 }
 
 function flash(string $type, string $message): void

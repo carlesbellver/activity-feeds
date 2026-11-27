@@ -36,6 +36,7 @@ Usernames are normalized to lowercase and each account gets a directory at the a
 alice/
 ├── .htaccess
 ├── .password_hash
+├── .key-books-i-read     (optional API key for that feed; see "Item API")
 └── books-i-read.xml      (one file per RSS feed; see "RSS feeds")
 ```
 
@@ -65,7 +66,21 @@ Writes take an exclusive lock on `.feeds.lock` and replace the XML file atomical
 
 Item descriptions accept a small set of HTML tags (`a`, `b`, `strong`, `i`, `em`, `p`, `br`, `ul`, `ol`, `li`). They are parsed with PHP's HTML5 parser and rebuilt from a whitelist, so scripts, event handlers, and non-http(s) links are removed. The feed code lives in `feeds.php` and its screens in `feed-views.php`. `MAX_FEEDS_PER_USER` (default 50) caps how many feeds a user can create. Feeds are rolling: `MAX_ITEMS_PER_FEED` (default 100) is how many items a feed keeps, and adding one beyond that silently discards the oldest. Lowering the setting trims existing feeds the next time an item is added to them. The `dom` PHP extension is required.
 
-**Local development note:** `php -S` ignores `.htaccess`, so it serves every file in a user directory (including `.password_hash`) and does not emulate conditional requests. Use it for development only, never with real accounts, and verify the access rules and `304` behavior on the real Apache host or a local Apache. After deploying, check that `/alice/books-i-read.xml` returns `200` with `ETag` and `Last-Modified`, that repeating the request with `If-None-Match` returns `304`, and that `/alice/`, `/alice/.password_hash`, `/alice/.htaccess`, and `/alice/.feeds.lock` return `403`.
+**Local development note:** `php -S` ignores `.htaccess`, so it serves every file in a user directory (including `.password_hash`) and does not emulate conditional requests. Use it for development only, never with real accounts, and verify the access rules and `304` behavior on the real Apache host or a local Apache. After deploying, check that `/alice/books-i-read.xml` returns `200` with `ETag` and `Last-Modified`, that repeating the request with `If-None-Match` returns `304`, and that `/alice/`, `/alice/.password_hash`, `/alice/.htaccess`, `/alice/.feeds.lock`, `/alice/.key-books-i-read`, and `/accounts.php` return `403`.
+
+## Item API
+
+A feed's settings page can enable API access, which shows a secret key and a ready-to-run example. The key looks like `alice.books-i-read.<48 hex characters>`: the user and feed name tell the server which key file to check, and the random part is the secret. It is stored in plaintext (so the settings page can show it again) in `<user>/.key-<slug>`, mode `0600`, which Apache never serves. The key can only add items to that one feed. Regenerating or disabling it takes effect immediately; deleting or renaming the feed, or deleting the account, also affects it (a rename keeps the secret but changes the key's prefix).
+
+```sh
+curl -X POST https://example.com/api.php \
+  -d key=alice.books-i-read.<secret> \
+  -d title="Finished reading Dune" \
+  -d link=https://example.com/dune \
+  -d description="Loved it."
+```
+
+Send the key as the `key` field or an `Authorization: Bearer <key>` header, never in the URL. The body may be form-encoded or JSON (64 KB maximum). Responses are JSON: `201` with the new item's `id`, `401` for any bad key, `422` with per-field errors, `405`/`413`/`415` for bad requests. Items follow the same validation and sanitizing as the web form, and the feed's rolling item limit still applies, so a leaked key can push out old items: regenerate it if that happens.
 
 ## Login and signup organization
 

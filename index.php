@@ -909,7 +909,7 @@ $wideCard = in_array($view, ['home', 'feed', 'item-edit'], true);
                     <div class="field">
                         <label for="username">Username</label>
                         <input id="username" name="username" type="text" value="<?= escape($oldUsername) ?>"
-                               autocomplete="username" autocapitalize="none" spellcheck="false" maxlength="32" required autofocus
+                               autocomplete="username" autocapitalize="none" spellcheck="false" maxlength="32" required
                                aria-describedby="username-help<?= isset($fieldErrors['username']) ? ' username-error' : '' ?>"
                                <?= isset($fieldErrors['username']) ? 'aria-invalid="true"' : '' ?>>
                         <small id="username-help"><?= $view === 'signup' ? '3–32 characters; letters, numbers, – and _' : 'Your account username' ?></small>
@@ -937,7 +937,7 @@ $wideCard = in_array($view, ['home', 'feed', 'item-edit'], true);
                         <altcha-widget challenge="index.php?altcha=challenge" type="checkbox"></altcha-widget>
                     <?php endif; ?>
 
-                    <button class="button" type="submit"><?= $view === 'signup' ? 'Create account' : 'Sign in' ?><span aria-hidden="true">→</span></button>
+                    <button class="button" type="submit" id="auth-submit"><?= $view === 'signup' ? 'Create account' : 'Sign in' ?><span aria-hidden="true">→</span></button>
                 </form>
 
                 <?php if (SIGNUP_ENABLED): ?>
@@ -961,6 +961,40 @@ $wideCard = in_array($view, ['home', 'feed', 'item-edit'], true);
             toggle.textContent = showing ? 'Show' : 'Hide';
             toggle.setAttribute('aria-pressed', String(!showing));
         });
+    }
+
+    const authUsername = document.getElementById('username');
+    const authSubmit = document.getElementById('auth-submit');
+    if (authUsername && password && authSubmit) {
+        const isFilled = (input) => {
+            if (input.value !== '') {
+                return true;
+            }
+            try {
+                // Chrome withholds autofilled values from scripts until a user gesture.
+                return input.matches(':-webkit-autofill');
+            } catch (error) {
+                return false;
+            }
+        };
+        let userInteracted = false;
+        const focusFirstIncomplete = () => {
+            if (userInteracted) {
+                return;
+            }
+            const target = !isFilled(authUsername) ? authUsername
+                : !isFilled(password) ? password
+                : authSubmit;
+            if (document.activeElement !== target) {
+                target.focus();
+            }
+        };
+        const stopAutoFocus = () => { userInteracted = true; };
+        authUsername.form.addEventListener('keydown', stopAutoFocus);
+        authUsername.form.addEventListener('pointerdown', stopAutoFocus);
+        focusFirstIncomplete();
+        // Chrome applies autofill shortly after load, so re-check briefly.
+        [100, 300, 600].forEach((delay) => setTimeout(focusFirstIncomplete, delay));
     }
 
     const profileMenu = document.querySelector('.profile-menu');

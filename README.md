@@ -1,3 +1,7 @@
+[![License](https://img.shields.io/badge/license-MIT_license-blue.svg)](https://raw.githubusercontent.com/dblume/activity-feeds/refs/heads/release/activity-feeds/LICENSE)
+![php 8.5](https://img.shields.io/badge/php-8.5-green.svg)
+![AI](https://img.shields.io/badge/AI-vibe%20coded-orange.svg)
+
 # Activity Feeds
 
 A lightweight, dependency-free PHP app for maintaining user activity feeds in RSS 2.0 format.
@@ -121,3 +125,12 @@ To redeploy automatically whenever a tracked file is saved, use [`entr`](https:/
 ```sh
 git ls-files | entr -c sh -c './deploy.sh me@example.com path/to/dir --go'
 ```
+
+## Is it any good?
+
+[Yes](https://news.ycombinator.com/item?id=3067434).
+
+
+## License
+
+This software uses the [MIT license](https://raw.githubusercontent.com/dblume/activity-feeds/refs/heads/release/activity-feeds/LICENSE)

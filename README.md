@@ -75,7 +75,7 @@ The feed address is simply `https://<domain>/<user>/<feed>.xml`. Apache serves
 the file directly, so it handles `ETag`, `Last-Modified`, and conditional requests
 (`304 Not Modified`) itself.
 
-## Item API
+## "Add Item" API
 
 A feed's settings page can enable API access, which shows a secret key and a ready-to-run
 example.
@@ -88,16 +88,24 @@ curl -X POST https://example.com/api.php \
   -d description="Loved it."
 ```
 
-Send the key as the `key` field or an `Authorization: Bearer <key>` header, never in
-the URL. The body may be form-encoded or JSON (64 KB maximum). Responses are JSON:
+Send the key as the `key` field or an `Authorization: Bearer <key>` header.
+The body may be form-encoded or JSON. To send JSON with the key in a Bearer header
+(which keeps the key out of the body):
+
+```sh
+curl -X POST https://example.com/api.php \
+  -H "Authorization: Bearer alice.books-i-read.<secret>" \
+  -H "Content-Type: application/json" \
+  -d '{"title": "Finished reading Dune", "link": "https://example.com/dune", "description": "Loved it."}'
+```
+
+Responses are JSON:
 `201` with the new item's `id`, `401` for any bad key, `422` with per-field errors,
-`405`/`413`/`415` for bad requests. Items follow the same validation and sanitizing
-as the web form, and the feed's rolling item limit still applies, so a leaked key can
-push out old items: regenerate it if that happens.
+`405`/`413`/`415` for bad requests.
 
 ## Deployment and Testing Tips
 
-To test in the dev sandbox even without Apache with:
+To test in the dev sandbox even without Apache, run PHP like so:
 
 ```sh
 php -S localhost:8000
@@ -105,7 +113,7 @@ php -S localhost:8000
 
 Only the human with admin permission may deploy to production:
 
-Deploy with `deploy.sh`, run from the `release/activity-feeds` branch:
+Deploy with `deploy.sh`. Run from the `release/activity-feeds` branch:
 
 ```sh
 ./deploy.sh <ssh-target> <remote-dir> [--go]
@@ -114,6 +122,8 @@ Deploy with `deploy.sh`, run from the `release/activity-feeds` branch:
 - `ssh-target` is `user@host` (or a Host alias from `~/.ssh/config`).
 - `remote-dir` is the destination directory; a relative path is relative to the remote home directory.
 - Without `--go` the script only does an rsync dry run. `--go` may appear anywhere in the arguments.
+
+Ex.,
 
 ```sh
 ./deploy.sh me@example.com path/to/dir          # dry run

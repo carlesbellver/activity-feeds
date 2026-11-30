@@ -184,19 +184,23 @@ outside the public web root and split the controllers then.
 
 Only the human with admin permission may do this.
 
-```
-git ls-files | entr -c sh -c 'rsync -avz --exclude=".git/" \
-                                         --exclude="david/" \
-                                         --exclude="logs/" ./ $FEEDUSER@$FEEDSERVER:/var/www/html/'
+Deploy with `deploy.sh`, run from the `release/activity-feeds` branch:
+
+```sh
+./deploy.sh <ssh-target> <remote-dir> [--go]
 ```
 
-Experimental: Instead of specifying files to exclude, specify the ones to include...
+- `ssh-target` is `user@host` (or a Host alias from `~/.ssh/config`).
+- `remote-dir` is the destination directory; a relative path is relative to the remote home directory.
+- Without `--go` the script only does an rsync dry run. `--go` may appear anywhere in the arguments.
 
+```sh
+./deploy.sh me@example.com path/to/dir          # dry run
+./deploy.sh me@example.com path/to/dir --go     # deploy
 ```
-(shopt -s dotglob nullglob; ls -1d logs/* *.php *.css *.md .htaccess) | entr sh -c \
-    'rsync -avz --include="/*.php" \
-                --include=".htaccess" \
-                --include="/*.css" \
-                --include="/logs/***" \
-                --exclude="*" ./ $FEEDUSER@$FEEDSERVER:/var/www/html/'
+
+To redeploy automatically whenever a tracked file is saved, use [`entr`](https://eradman.com/entrproject/):
+
+```sh
+git ls-files | entr -c sh -c './deploy.sh me@example.com path/to/dir --go'
 ```

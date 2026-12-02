@@ -58,6 +58,7 @@ alice/
 ├── .htaccess
 ├── .password_hash
 ├── .key-books-i-read     (optional API key for that feed; see "Item API")
+├── .mastodon            (optional Mastodon server and access token; see "Mastodon")
 └── books-i-read.xml      (one file per RSS feed; see "RSS feeds")
 ```
 
@@ -102,6 +103,24 @@ curl -X POST https://example.com/api.php \
 Responses are JSON:
 `201` with the new item's `id`, `401` for any bad key, `422` with per-field errors,
 `405`/`413`/`415` for bad requests.
+If the feed's owner has connected Mastodon, the `201` response also has `"mastodon": "posted"`
+or `"mastodon": "failed"` with a `mastodon_error` message; the item is added either way.
+
+## Mastodon
+
+In Settings, a user can connect a Mastodon account by entering their server (such as
+`mastodon.social`) and an access token. To get one, on the Mastodon server go to Preferences →
+Development → New application and give it the `write:statuses` and `profile` scopes
+(`read:accounts` instead of `profile` on servers older than Mastodon 4.3).
+
+From then on, every item added to any of the user's feeds, from the web form or the API, is
+posted to that account as the title, the description as plain text, and the link, separated by
+blank lines (missing parts are left out). If the post would exceed the server's character limit,
+the description is shortened with "…". Edited and deleted items are not changed on Mastodon. If
+posting fails, the item is still added and the user sees why.
+
+Posting needs PHP's curl extension. Only `https` servers on the default port are accepted, and
+the server name must resolve to a public address.
 
 ## Deployment and Testing Tips
 

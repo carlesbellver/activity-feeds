@@ -4,6 +4,7 @@ declare(strict_types=1);
 require_once __DIR__ . '/config.php';
 require_once __DIR__ . '/accounts.php';
 require_once __DIR__ . '/feeds.php';
+require_once __DIR__ . '/mastodon.php';
 
 if (PHP_VERSION_ID < 80500) {
     http_response_code(500);
@@ -619,6 +620,30 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
             }
         }
 
+        if (in_array($action, MASTODON_ACTIONS, true) && isset($_SESSION['username'])) {
+            $view = 'settings';
+            $username = (string) $_SESSION['username'];
+            if ($action === 'connect_mastodon') {
+                $fieldErrors = connectMastodon($username, postString('mastodon_server'), trim(postString('mastodon_token')));
+                $connection = $fieldErrors === [] ? readMastodonConnection($username) : null;
+                if ($connection !== null) {
+                    recordEvent('mastodon_connected', $username);
+                    flash('success', 'Mastodon connected. New feed items will be posted to ' . $connection['account'] . '.');
+                    redirect('settings');
+                }
+                if ($fieldErrors === []) {
+                    $fieldErrors['mastodon'] = 'The Mastodon connection could not be saved. Please try again.';
+                }
+                $formValues['mastodon_server'] = postString('mastodon_server');
+            } elseif (disconnectMastodon($username)) {
+                recordEvent('mastodon_disconnected', $username);
+                flash('success', 'Mastodon disconnected. New feed items will no longer be posted there.');
+                redirect('settings');
+            } else {
+                $fieldErrors['mastodon'] = 'Mastodon could not be disconnected. Please try again.';
+            }
+        }
+
         if (in_array($action, FEED_ACTIONS, true) && isset($_SESSION['username'])) {
             $feedResult = handleFeedAction($action, (string) $_SESSION['username']);
             $view = $feedResult['view'];
@@ -631,7 +656,8 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
         $oldUsername = trim((string) ($_POST['username'] ?? ''));
         $password = (string) ($_POST['password'] ?? '');
 
-        if ($action === 'change_password' || $action === 'delete_account' || in_array($action, FEED_ACTIONS, true)) {
+        if ($action === 'change_password' || $action === 'delete_account' || in_array($action, FEED_ACTIONS, true)
+            || in_array($action, MASTODON_ACTIONS, true)) {
             // Signed-in actions were handled above. Ignore unauthenticated attempts.
         } elseif ($action === 'signup' && SIGNUP_ENABLED) {
             $view = 'signup';
@@ -874,6 +900,48 @@ $wideCard = in_array($view, ['home', 'feed', 'item-edit'], true);
 
                     <button class="button" type="submit">Change password<span aria-hidden="true">→</span></button>
                 </form>
+
+                <?php $mastodonConnection = readMastodonConnection((string) $_SESSION['username']); ?>
+                <section class="settings-section" aria-labelledby="mastodon-heading">
+                    <h3 id="mastodon-heading">Mastodon</h3>
+                    <?php if (isset($fieldErrors['mastodon'])): ?>
+                        <div class="notice notice-error" role="alert"><?= escape($fieldErrors['mastodon']) ?></div>
+                    <?php endif; ?>
+                    <?php if ($mastodonConnection !== null): ?>
+                        <p>New items in any of your feeds are posted to <strong><?= escape($mastodonConnection['account']) ?></strong>. Edited or deleted items are not changed on Mastodon.</p>
+                        <form method="post" action="index.php?view=settings">
+                            <input type="hidden" name="csrf_token" value="<?= escape(csrfToken()) ?>">
+                            <input type="hidden" name="action" value="disconnect_mastodon">
+                            <button class="button button-secondary" type="submit">Disconnect Mastodon</button>
+                        </form>
+                    <?php else: ?>
+                        <p>Post each new item in your feeds to your Mastodon account. On your Mastodon server, go to Preferences → Development → New application, give it the “write:statuses” and “profile” scopes, and paste its access token here.</p>
+                        <form method="post" action="index.php?view=settings" class="auth-form" novalidate>
+                            <input type="hidden" name="csrf_token" value="<?= escape(csrfToken()) ?>">
+                            <input type="hidden" name="action" value="connect_mastodon">
+                            <div class="field">
+                                <label for="mastodon-server">Server</label>
+                                <input id="mastodon-server" name="mastodon_server" type="text" autocomplete="off" autocapitalize="none" spellcheck="false"
+                                       maxlength="<?= MASTODON_SERVER_MAX_BYTES + 9 ?>" value="<?= escape($formValues['mastodon_server'] ?? '') ?>"
+                                       aria-describedby="mastodon-server-help<?= isset($fieldErrors['mastodon_server']) ? ' mastodon-server-error' : '' ?>"<?= isset($fieldErrors['mastodon_server']) ? ' aria-invalid="true"' : '' ?>>
+                                <small id="mastodon-server-help">Such as mastodon.social</small>
+                                <?php if (isset($fieldErrors['mastodon_server'])): ?>
+                                    <small class="field-error" id="mastodon-server-error"><?= escape($fieldErrors['mastodon_server']) ?></small>
+                                <?php endif; ?>
+                            </div>
+                            <div class="field">
+                                <label for="mastodon-token">Access token</label>
+                                <input id="mastodon-token" name="mastodon_token" type="password" autocomplete="off"
+                                       maxlength="<?= MASTODON_TOKEN_MAX_BYTES ?>"
+                                       <?= isset($fieldErrors['mastodon_token']) ? 'aria-invalid="true" aria-describedby="mastodon-token-error"' : '' ?>>
+                                <?php if (isset($fieldErrors['mastodon_token'])): ?>
+                                    <small class="field-error" id="mastodon-token-error"><?= escape($fieldErrors['mastodon_token']) ?></small>
+                                <?php endif; ?>
+                            </div>
+                            <button class="button" type="submit">Connect Mastodon<span aria-hidden="true">→</span></button>
+                        </form>
+                    <?php endif; ?>
+                </section>
 
                 <section class="account-deletion" aria-labelledby="delete-account-heading">
                     <h3 id="delete-account-heading">Delete your account</h3>

@@ -7,7 +7,8 @@ declare(strict_types=1);
  * Each feed is one RSS 2.0 XML file at <user>/<slug>.xml, served directly by
  * Apache (so it handles ETag, Last-Modified, and 304 responses itself). The slug
  * only ever contains [a-z0-9_-], so user text cannot escape the user directory.
- * Requires accounts.php (escape, userDirectory, recordEvent), plus the helpers and constants
+ * Requires accounts.php (escape, userDirectory, recordEvent), mastodon.php (postItemToMastodon,
+ * MASTODON_FILE), plus the helpers and constants
  * defined in index.php (flash, redirect, USER_ACCESS_FILE_DENY_ALL) for the web-only functions.
  */
 
@@ -254,8 +255,9 @@ function lockDownUserDirectory(string $username): bool
         return false;
     }
     // Take the item API offline too: without its key file a deleted account can no longer post.
+    // The Mastodon access token goes as well.
     foreach (@scandir($directory) ?: [] as $entry) {
-        if (str_starts_with($entry, API_KEY_FILE_PREFIX)) {
+        if (str_starts_with($entry, API_KEY_FILE_PREFIX) || $entry === MASTODON_FILE) {
             @unlink($directory . DIRECTORY_SEPARATOR . $entry);
         }
     }
@@ -1230,9 +1232,17 @@ function handleFeedAction(string $action, string $username): array
     if ($action === 'create_item') {
         ['errors' => $errors, 'html' => $descriptionHtml] = prepareItem($title, $link, $description);
         if ($errors === []) {
-            if (createItem($username, $slug, $title, $link, $descriptionHtml) !== null) {
+            $newItemId = createItem($username, $slug, $title, $link, $descriptionHtml);
+            if ($newItemId !== null) {
                 recordEvent('item_created', $username);
-                flash('success', 'Item added.');
+                $mastodon = postItemToMastodon($username, $newItemId, $title, $link, $descriptionHtml);
+                if ($mastodon === null) {
+                    flash('success', 'Item added.');
+                } elseif ($mastodon['posted']) {
+                    flash('success', 'Item added and posted to Mastodon.');
+                } else {
+                    flash('error', 'Item added, but it could not be posted to Mastodon. ' . $mastodon['error']);
+                }
                 redirect('feed', ['feed' => $slug]);
             }
             $errors['form'] = 'The item could not be saved. Please try again.';

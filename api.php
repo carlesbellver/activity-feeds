@@ -7,11 +7,13 @@ declare(strict_types=1);
  * Send the key as the "key" body field or an "Authorization: Bearer <key>" header
  * (never in the query string, which web servers log). The body is form-encoded or JSON
  * with title, link, and description (title or description is required). There is no session or cookie here.
+ * If the feed's owner has connected Mastodon, the new item is also posted there.
  */
 
 require_once __DIR__ . '/config.php';
 require_once __DIR__ . '/accounts.php';
 require_once __DIR__ . '/feeds.php';
+require_once __DIR__ . '/mastodon.php';
 
 const API_MAX_BODY_BYTES = 65536;
 
@@ -101,8 +103,17 @@ if ($itemId === null) {
 }
 
 recordEvent('api_item_created', $target['username']);
-apiRespond(201, [
+$response = [
     'id' => $itemId,
     'feed' => $target['slug'],
     'url' => publicFeedUrl($target['username'], $target['slug']),
-]);
+];
+// Only present when the user has connected Mastodon; a failed post does not undo the item.
+$mastodon = postItemToMastodon($target['username'], $itemId, $title, $link, $descriptionHtml);
+if ($mastodon !== null) {
+    $response['mastodon'] = $mastodon['posted'] ? 'posted' : 'failed';
+    if (!$mastodon['posted']) {
+        $response['mastodon_error'] = $mastodon['error'];
+    }
+}
+apiRespond(201, $response);

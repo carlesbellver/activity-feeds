@@ -292,7 +292,8 @@ function mastodonLength(string $text, int $urlLength): int
 
 /**
  * Turns stored description markup into plain text: paragraphs are separated by blank lines,
- * list items become "- " or "1. " lines, and links show their address after their text.
+ * list items become "- " or "1. " lines, quotes are put in quotation marks, and links show
+ * their address after their text.
  */
 function mastodonPlainText(string $html): string
 {
@@ -342,6 +343,8 @@ function mastodonPlainTextOf(iterable $nodes): string
             $text .= "\n\n" . $lines . "\n";
         } elseif ($name === 'p') {
             $text .= "\n\n" . trim(mastodonPlainTextOf($node->childNodes)) . "\n\n";
+        } elseif ($name === 'blockquote') {
+            $text .= "\n\n“" . trim(mastodonPlainTextOf($node->childNodes)) . "”\n\n";
         } elseif ($name === 'a') {
             $href = $node->getAttribute('href');
             $label = trim(mastodonPlainTextOf($node->childNodes));

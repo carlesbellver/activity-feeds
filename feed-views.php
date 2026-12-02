@@ -63,7 +63,7 @@ if (!function_exists('renderSlugAddress')) {
     }
 }
 
-$itemHelp = 'Optional. Markdown allowed: **bold**, *italics*, [links](https://example.com), and lists with lines starting with - or 1. Line breaks are kept.';
+$itemHelp = 'Optional. Markdown allowed: **bold**, *italics*, [links](https://example.com), lists with lines starting with - or 1., and quotes with lines starting with >. Line breaks are kept.';
 ?>
 <?php if (is_array($flash)): ?>
     <div class="notice notice-<?= escape($flash['type']) ?>" role="status"><?= escape($flash['message']) ?></div>

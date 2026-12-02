@@ -30,8 +30,8 @@ const FEED_DESCRIPTION_MAX_BYTES = 1000;
 const ITEM_DESCRIPTION_MAX_BYTES = 5000;
 // Raw input is capped before parsing; the sanitized result is capped again.
 const ITEM_DESCRIPTION_INPUT_MAX_BYTES = 20000;
-const ITEM_BLOCK_TAGS = ['p', 'ul', 'ol', 'li'];
-const ITEM_ALLOWED_TAGS = ['a', 'b', 'strong', 'i', 'em', 'p', 'br', 'ul', 'ol', 'li'];
+const ITEM_BLOCK_TAGS = ['p', 'ul', 'ol', 'li', 'blockquote'];
+const ITEM_ALLOWED_TAGS = ['a', 'b', 'strong', 'i', 'em', 'p', 'br', 'ul', 'ol', 'li', 'blockquote'];
 // Elements removed together with their contents; any other unlisted element is unwrapped.
 const ITEM_DROPPED_TAGS = [
     'script', 'style', 'iframe', 'frame', 'frameset', 'object', 'embed', 'noscript', 'template',
@@ -779,7 +779,7 @@ function sanitizeItemHtml(string $html): string
         return '';
     }
 
-    $hasBlocks = preg_match('/<\s*(?:p|ul|ol|li)\b/i', $html) === 1;
+    $hasBlocks = preg_match('/<\s*(?:p|ul|ol|li|blockquote)\b/i', $html) === 1;
 
     return trim(sanitizeChildren($body, $hasBlocks));
 }
@@ -835,24 +835,35 @@ function sanitizeChildren(\Dom\Node $parent, bool $hasBlocks): string
 
 /**
  * Converts the Markdown subset allowed in item descriptions to HTML: **bold** or __bold__,
- * *italics* or _italics_, [links](https://…), and flat lists whose lines start with -, *, +,
- * or a number followed by . or ). A backslash escapes a Markdown character. HTML the user
+ * *italics* or _italics_, [links](https://…), flat lists whose lines start with -, *, +,
+ * or a number followed by . or ), and one-paragraph quotes whose lines start with >
+ * (not nested). A backslash escapes a Markdown character. HTML the user
  * typed passes through untouched; if it already has block tags, only inline syntax is
  * converted. The result must still go through sanitizeItemHtml().
  */
 function markdownToHtml(string $markdown): string
 {
     $markdown = str_replace(["\r\n", "\r"], "\n", $markdown);
-    if (preg_match('/<\s*(?:p|ul|ol|li)\b/i', $markdown) === 1) {
+    if (preg_match('/<\s*(?:p|ul|ol|li|blockquote)\b/i', $markdown) === 1) {
         return markdownInlineToHtml($markdown);
     }
 
-    // Blocks are ['p', lines] or ['ul'|'ol', items]; a blank line ends a paragraph or list.
+    // Blocks are ['p'|'blockquote', lines] or ['ul'|'ol', items]; a blank line ends any block.
     $blocks = [];
     $current = null;
-    $hasList = false;
+    $hasBlocks = false;
     foreach (explode("\n", $markdown) as $line) {
-        if (preg_match('/^ {0,3}(?:([-*+])|\d{1,9}[.)])[ \t]+(\S.*)$/', $line, $matches) === 1) {
+        if (preg_match('/^ {0,3}>[ \t]?(.*)$/', $line, $matches) === 1) {
+            if ($current !== null && $current[0] !== 'blockquote') {
+                $blocks[] = $current;
+                $current = null;
+            }
+            $current ??= ['blockquote', []];
+            if (trim($matches[1]) !== '') {
+                $current[1][] = $matches[1];
+            }
+            $hasBlocks = true;
+        } elseif (preg_match('/^ {0,3}(?:([-*+])|\d{1,9}[.)])[ \t]+(\S.*)$/', $line, $matches) === 1) {
             $type = $matches[1] !== '' ? 'ul' : 'ol';
             if ($current === null || $current[0] !== $type) {
                 if ($current !== null) {
@@ -861,7 +872,7 @@ function markdownToHtml(string $markdown): string
                 $current = [$type, []];
             }
             $current[1][] = $matches[2];
-            $hasList = true;
+            $hasBlocks = true;
         } elseif (trim($line) === '') {
             if ($current !== null) {
                 $blocks[] = $current;
@@ -880,15 +891,17 @@ function markdownToHtml(string $markdown): string
         $blocks[] = $current;
     }
 
-    // Without lists, keep plain line breaks, which sanitizeItemHtml() turns into <br>.
-    if (!$hasList) {
+    // Without lists or quotes, keep plain line breaks, which sanitizeItemHtml() turns into <br>.
+    if (!$hasBlocks) {
         return markdownInlineToHtml($markdown);
     }
 
     $html = '';
     foreach ($blocks as [$type, $lines]) {
-        if ($type === 'p') {
-            $html .= '<p>' . str_replace("\n", '<br>', markdownInlineToHtml(trim(implode("\n", $lines)))) . '</p>';
+        if ($type === 'p' || $type === 'blockquote') {
+            if ($lines !== []) {
+                $html .= '<' . $type . '>' . str_replace("\n", '<br>', markdownInlineToHtml(trim(implode("\n", $lines)))) . '</' . $type . '>';
+            }
             continue;
         }
         $html .= '<' . $type . '>';
@@ -925,7 +938,7 @@ function markdownTextToHtml(string $text): string
 
         return "\x01" . (count($held) - 1) . "\x02";
     };
-    $text = preg_replace_callback('/\\\\([\\\\*_\[\]()\-+.!#`])/', static fn (array $m): string => $hold($m[1]), $text) ?? $text;
+    $text = preg_replace_callback('/\\\\([\\\\*_\[\]()\-+.!#`>])/', static fn (array $m): string => $hold($m[1]), $text) ?? $text;
     $text = preg_replace_callback(
         '/\[([^\[\]]*)\]\((https?:\/\/[^\s()<>]+)\)/i',
         static fn (array $m): string => $hold('<a href="' . escape($m[2]) . '">') . $m[1] . $hold('</a>'),
@@ -962,7 +975,7 @@ function itemDescriptionForEditing(string $storedHtml): string
     if ($body === null) {
         return '';
     }
-    if (preg_match('/<\s*(?:p|ul|ol|li)\b/i', $storedHtml) !== 1) {
+    if (preg_match('/<\s*(?:p|ul|ol|li|blockquote)\b/i', $storedHtml) !== 1) {
         return markdownParagraph(markdownFromNodes($body->childNodes, "\n"));
     }
 
@@ -973,7 +986,7 @@ function itemDescriptionForEditing(string $storedHtml): string
         if ($name === 'li' || !markdownCanExpress($node)) {
             return markdownFallbackHtml($body->childNodes);
         }
-        if ($name !== 'p' && $name !== 'ul' && $name !== 'ol') {
+        if (!in_array($name, ['p', 'ul', 'ol', 'blockquote'], true)) {
             $loose[] = $node;
             continue;
         }
@@ -981,6 +994,11 @@ function itemDescriptionForEditing(string $storedHtml): string
         $loose = [];
         if ($name === 'p') {
             $blocks[] = markdownParagraph(markdownFromNodes($node->childNodes, "\n"));
+            continue;
+        }
+        if ($name === 'blockquote') {
+            $quote = markdownParagraph(markdownFromNodes($node->childNodes, "\n"));
+            $blocks[] = $quote === '' ? '' : (preg_replace('/^/m', '> ', $quote) ?? $quote);
             continue;
         }
         $items = [];
@@ -996,8 +1014,8 @@ function itemDescriptionForEditing(string $storedHtml): string
 }
 
 /**
- * Whether Markdown can express a node: inline content, a paragraph of inline content,
- * or a list whose items hold only inline content.
+ * Whether Markdown can express a node: inline content, a paragraph or quote of inline
+ * content, or a list whose items hold only inline content.
  */
 function markdownCanExpress(\Dom\Node $node, string $context = 'block'): bool
 {
@@ -1006,7 +1024,7 @@ function markdownCanExpress(\Dom\Node $node, string $context = 'block'): bool
     }
     $name = strtolower($node->localName);
     $allowed = match ($context) {
-        'block' => ['p', 'ul', 'ol', 'a', 'b', 'strong', 'i', 'em', 'br'],
+        'block' => ['p', 'ul', 'ol', 'blockquote', 'a', 'b', 'strong', 'i', 'em', 'br'],
         'list' => ['li'],
         default => ['a', 'b', 'strong', 'i', 'em', 'br'],
     };
@@ -1073,10 +1091,11 @@ function markdownEscapeText(string $text): string
     return str_replace('<', '&lt;', $text);
 }
 
-/** Tidies a paragraph's lines and escapes any that would otherwise start a list. */
+/** Tidies a paragraph's lines and escapes any that would otherwise start a list or quote. */
 function markdownParagraph(string $markdown): string
 {
     $markdown = trim(preg_replace('/[ \t]*\n[ \t]*/', "\n", $markdown) ?? $markdown);
+    $markdown = preg_replace('/^>/m', '\\\\>', $markdown) ?? $markdown;
     $markdown = preg_replace('/^([-+])(?=[ \t])/m', '\\\\$1', $markdown) ?? $markdown;
 
     return preg_replace('/^(\d{1,9})([.)])(?=[ \t])/m', '$1\\\\$2', $markdown) ?? $markdown;

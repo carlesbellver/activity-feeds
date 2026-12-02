@@ -114,8 +114,8 @@ Development → New application and give it the `write:statuses` and `profile` s
 (`read:accounts` instead of `profile` on servers older than Mastodon 4.3).
 
 From then on, every item added to any of the user's feeds, from the web form or the API, is
-posted to that account as the title, the description as plain text, and the link, separated by
-blank lines (missing parts are left out). If the post would exceed the server's character limit,
+posted to that account as the title, the description as plain text (quotes in quotation marks),
+and the link, separated by blank lines (missing parts are left out). If the post would exceed the server's character limit,
 the description is shortened with "…". Edited and deleted items are not changed on Mastodon. If
 posting fails, the item is still added and the user sees why.
 

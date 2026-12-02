@@ -63,7 +63,7 @@ if (!function_exists('renderSlugAddress')) {
     }
 }
 
-$itemHelp = 'Optional. Basic formatting allowed: b, strong, i, em, p, br, ul, ol, li, and links (a). Line breaks are kept.';
+$itemHelp = 'Optional. Markdown allowed: **bold**, *italics*, [links](https://example.com), and lists with lines starting with - or 1. Line breaks are kept.';
 ?>
 <?php if (is_array($flash)): ?>
     <div class="notice notice-<?= escape($flash['type']) ?>" role="status"><?= escape($flash['message']) ?></div>
@@ -179,7 +179,7 @@ $itemHelp = 'Optional. Basic formatting allowed: b, strong, i, em, p, br, ul, ol
                 <input id="api-key" type="text" value="<?= escape($apiToken) ?>" readonly aria-label="API key">
                 <button class="button button-small button-secondary" type="button" data-copy-from="api-key">Copy</button>
             </div>
-            <p>Example (<code>link</code> and <code>description</code> are optional; <code>description</code> may use simple HTML):</p>
+            <p>Example (<code>link</code> and <code>description</code> are optional; <code>description</code> may use Markdown):</p>
             <pre class="code-example"><?= escape("curl -X POST " . apiUrl() . " \\\n  -d key=" . $apiToken . " \\\n  -d title=\"Finished reading Dune\" \\\n  -d link=https://example.com/dune \\\n  -d description=\"Loved it.\"") ?></pre>
             <p>You can also send <code>Authorization: Bearer &lt;key&gt;</code> and a JSON body. Changing this feed's slug changes the key's prefix, so update your scripts if you rename it.</p>
             <div class="row-actions">

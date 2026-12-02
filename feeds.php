@@ -731,7 +731,7 @@ function itemFieldErrors(string $title, string $link, string $rawDescription): a
 }
 
 /**
- * Validates raw item fields and sanitizes the description. Shared by the web forms
+ * Validates raw item fields, converts the description's Markdown, and sanitizes it. Shared by the web forms
  * and the API so both enforce the same rules.
  *
  * @return array{errors: array<string, string>, html: string}
@@ -741,7 +741,7 @@ function prepareItem(string $title, string $link, string $rawDescription): array
     $errors = itemFieldErrors($title, $link, $rawDescription);
     $descriptionHtml = '';
     if ($errors === []) {
-        $descriptionHtml = sanitizeItemHtml($rawDescription);
+        $descriptionHtml = sanitizeItemHtml(markdownToHtml($rawDescription));
         if (strlen($descriptionHtml) > ITEM_DESCRIPTION_MAX_BYTES) {
             $errors['description'] = 'The description is too long (at most ' . ITEM_DESCRIPTION_MAX_BYTES . ' bytes).';
         }
@@ -831,14 +831,282 @@ function sanitizeChildren(\Dom\Node $parent, bool $hasBlocks): string
     return $output;
 }
 
-/** Turns stored description markup back into what the user would type in the edit form. */
-function itemDescriptionForEditing(string $storedHtml): string
+/**
+ * Converts the Markdown subset allowed in item descriptions to HTML: **bold** or __bold__,
+ * *italics* or _italics_, [links](https://…), and flat lists whose lines start with -, *, +,
+ * or a number followed by . or ). A backslash escapes a Markdown character. HTML the user
+ * typed passes through untouched; if it already has block tags, only inline syntax is
+ * converted. The result must still go through sanitizeItemHtml().
+ */
+function markdownToHtml(string $markdown): string
 {
-    if (preg_match('/<\s*(?:p|ul|ol|li)\b/i', $storedHtml) === 1) {
-        return $storedHtml;
+    $markdown = str_replace(["\r\n", "\r"], "\n", $markdown);
+    if (preg_match('/<\s*(?:p|ul|ol|li)\b/i', $markdown) === 1) {
+        return markdownInlineToHtml($markdown);
     }
 
-    return str_replace('<br>', "\n", $storedHtml);
+    // Blocks are ['p', lines] or ['ul'|'ol', items]; a blank line ends a paragraph or list.
+    $blocks = [];
+    $current = null;
+    $hasList = false;
+    foreach (explode("\n", $markdown) as $line) {
+        if (preg_match('/^ {0,3}(?:([-*+])|\d{1,9}[.)])[ \t]+(\S.*)$/', $line, $matches) === 1) {
+            $type = $matches[1] !== '' ? 'ul' : 'ol';
+            if ($current === null || $current[0] !== $type) {
+                if ($current !== null) {
+                    $blocks[] = $current;
+                }
+                $current = [$type, []];
+            }
+            $current[1][] = $matches[2];
+            $hasList = true;
+        } elseif (trim($line) === '') {
+            if ($current !== null) {
+                $blocks[] = $current;
+            }
+            $current = null;
+        } else {
+            if ($current !== null && $current[0] !== 'p') {
+                $blocks[] = $current;
+                $current = null;
+            }
+            $current ??= ['p', []];
+            $current[1][] = $line;
+        }
+    }
+    if ($current !== null) {
+        $blocks[] = $current;
+    }
+
+    // Without lists, keep plain line breaks, which sanitizeItemHtml() turns into <br>.
+    if (!$hasList) {
+        return markdownInlineToHtml($markdown);
+    }
+
+    $html = '';
+    foreach ($blocks as [$type, $lines]) {
+        if ($type === 'p') {
+            $html .= '<p>' . str_replace("\n", '<br>', markdownInlineToHtml(trim(implode("\n", $lines)))) . '</p>';
+            continue;
+        }
+        $html .= '<' . $type . '>';
+        foreach ($lines as $item) {
+            $html .= '<li>' . markdownInlineToHtml(trim($item)) . '</li>';
+        }
+        $html .= '</' . $type . '>';
+    }
+
+    return $html;
+}
+
+/** Converts inline Markdown in the text between any HTML tags, leaving the tags as they are. */
+function markdownInlineToHtml(string $text): string
+{
+    $parts = preg_split('/(<[^>]*>)/', $text, -1, PREG_SPLIT_DELIM_CAPTURE);
+    if ($parts === false) {
+        return $text;
+    }
+    $html = '';
+    foreach ($parts as $index => $part) {
+        $html .= $index % 2 === 1 ? $part : markdownTextToHtml($part);
+    }
+
+    return $html;
+}
+
+function markdownTextToHtml(string $text): string
+{
+    // Escaped characters and link markup are set aside so emphasis rules cannot touch them.
+    $held = [];
+    $hold = static function (string $html) use (&$held): string {
+        $held[] = $html;
+
+        return "\x01" . (count($held) - 1) . "\x02";
+    };
+    $text = preg_replace_callback('/\\\\([\\\\*_\[\]()\-+.!#`])/', static fn (array $m): string => $hold($m[1]), $text) ?? $text;
+    $text = preg_replace_callback(
+        '/\[([^\[\]]*)\]\((https?:\/\/[^\s()<>]+)\)/i',
+        static fn (array $m): string => $hold('<a href="' . escape($m[2]) . '">') . $m[1] . $hold('</a>'),
+        $text
+    ) ?? $text;
+
+    $span = '((?:(?!\n[ \t]*\n).)+?)';
+    $notWord = '(?<![\p{L}\p{N}_])';
+    $notWordAfter = '(?![\p{L}\p{N}_])';
+    $text = preg_replace('/\*\*(?=\S)' . $span . '(?<=\S)\*\*/su', '<strong>$1</strong>', $text) ?? $text;
+    $text = preg_replace('/' . $notWord . '__(?=\S)' . $span . '(?<=\S)__' . $notWordAfter . '/su', '<strong>$1</strong>', $text) ?? $text;
+    $text = preg_replace('/\*(?=[^\s*])' . $span . '(?<=[^\s*])\*/su', '<em>$1</em>', $text) ?? $text;
+    $text = preg_replace('/' . $notWord . '_(?=[^\s_])' . $span . '(?<=[^\s_])_' . $notWordAfter . '/su', '<em>$1</em>', $text) ?? $text;
+
+    return preg_replace_callback('/\x01(\d+)\x02/', static fn (array $m): string => $held[(int) $m[1]], $text) ?? $text;
+}
+
+/**
+ * Turns stored description markup back into the Markdown the user would type in the
+ * edit form, so saving it again gives the same result. Markup that this Markdown subset
+ * cannot express (such as nested lists) is returned as HTML, with its text escaped.
+ */
+function itemDescriptionForEditing(string $storedHtml): string
+{
+    if ($storedHtml === '') {
+        return '';
+    }
+    $document = \Dom\HTMLDocument::createFromString(
+        '<!DOCTYPE html><html><body>' . $storedHtml . '</body></html>',
+        LIBXML_NOERROR,
+        'UTF-8'
+    );
+    $body = $document->body;
+    if ($body === null) {
+        return '';
+    }
+    if (preg_match('/<\s*(?:p|ul|ol|li)\b/i', $storedHtml) !== 1) {
+        return markdownParagraph(markdownFromNodes($body->childNodes, "\n"));
+    }
+
+    $blocks = [];
+    $loose = [];
+    foreach ($body->childNodes as $node) {
+        $name = $node instanceof \Dom\Element ? strtolower($node->localName) : '';
+        if ($name === 'li' || !markdownCanExpress($node)) {
+            return markdownFallbackHtml($body->childNodes);
+        }
+        if ($name !== 'p' && $name !== 'ul' && $name !== 'ol') {
+            $loose[] = $node;
+            continue;
+        }
+        $blocks[] = markdownParagraph(markdownFromNodes($loose, "\n"));
+        $loose = [];
+        if ($name === 'p') {
+            $blocks[] = markdownParagraph(markdownFromNodes($node->childNodes, "\n"));
+            continue;
+        }
+        $items = [];
+        foreach ($node->childNodes as $item) {
+            $marker = $name === 'ul' ? '- ' : (count($items) + 1) . '. ';
+            $items[] = $marker . markdownParagraph(markdownFromNodes($item->childNodes, '<br>'));
+        }
+        $blocks[] = implode("\n", $items);
+    }
+    $blocks[] = markdownParagraph(markdownFromNodes($loose, "\n"));
+
+    return implode("\n\n", array_filter($blocks, static fn (string $block): bool => $block !== ''));
+}
+
+/**
+ * Whether Markdown can express a node: inline content, a paragraph of inline content,
+ * or a list whose items hold only inline content.
+ */
+function markdownCanExpress(\Dom\Node $node, string $context = 'block'): bool
+{
+    if (!$node instanceof \Dom\Element) {
+        return true;
+    }
+    $name = strtolower($node->localName);
+    $allowed = match ($context) {
+        'block' => ['p', 'ul', 'ol', 'a', 'b', 'strong', 'i', 'em', 'br'],
+        'list' => ['li'],
+        default => ['a', 'b', 'strong', 'i', 'em', 'br'],
+    };
+    if (!in_array($name, $allowed, true)) {
+        return false;
+    }
+    $childContext = $name === 'ul' || $name === 'ol' ? 'list' : 'inline';
+    foreach ($node->childNodes as $child) {
+        if ($childContext === 'list' && $child instanceof \Dom\Text) {
+            return false;
+        }
+        if (!markdownCanExpress($child, $childContext)) {
+            return false;
+        }
+    }
+
+    return true;
+}
+
+/** @param iterable<\Dom\Node> $nodes */
+function markdownFromNodes(iterable $nodes, string $lineBreak): string
+{
+    $markdown = '';
+    foreach ($nodes as $node) {
+        if ($node instanceof \Dom\Text) {
+            $markdown .= markdownEscapeText($node->data);
+            continue;
+        }
+        if (!$node instanceof \Dom\Element) {
+            continue;
+        }
+        $name = strtolower($node->localName);
+        $inner = markdownFromNodes($node->childNodes, $lineBreak);
+        $markdown .= match ($name) {
+            'br' => $lineBreak,
+            'b', 'strong' => markdownWrap($inner, '**'),
+            // Underscores keep italics next to bold unambiguous (***x*** cannot be read back).
+            'i', 'em' => markdownWrap($inner, preg_match('/^\s*\*|\*\s*$/', $inner) === 1
+                || in_array(strtolower($node->parentNode?->localName ?? ''), ['b', 'strong'], true) ? '_' : '*'),
+            'a' => '[' . $inner . '](' . str_replace(['(', ')', ' '], ['%28', '%29', '%20'], $node->getAttribute('href')) . ')',
+            default => $inner,
+        };
+    }
+
+    return $markdown;
+}
+
+/** Puts emphasis markers around text, keeping surrounding whitespace outside them. */
+function markdownWrap(string $inner, string $marker): string
+{
+    if (trim($inner) === '' || preg_match('/^(\s*)(.*?)(\s*)$/su', $inner, $matches) !== 1) {
+        return $inner;
+    }
+
+    return $matches[1] . $marker . $matches[2] . $marker . $matches[3];
+}
+
+/** Escapes plain text so neither the Markdown nor the HTML step reads it as markup. */
+function markdownEscapeText(string $text): string
+{
+    $text = preg_replace('/[\\\\*_\[\]]/', '\\\\$0', $text) ?? $text;
+    $text = preg_replace('/&(?=#?[a-z0-9]+;)/i', '&amp;', $text) ?? $text;
+
+    return str_replace('<', '&lt;', $text);
+}
+
+/** Tidies a paragraph's lines and escapes any that would otherwise start a list. */
+function markdownParagraph(string $markdown): string
+{
+    $markdown = trim(preg_replace('/[ \t]*\n[ \t]*/', "\n", $markdown) ?? $markdown);
+    $markdown = preg_replace('/^([-+])(?=[ \t])/m', '\\\\$1', $markdown) ?? $markdown;
+
+    return preg_replace('/^(\d{1,9})([.)])(?=[ \t])/m', '$1\\\\$2', $markdown) ?? $markdown;
+}
+
+/**
+ * Writes markup back as HTML, escaping its text for Markdown. Used when Markdown cannot
+ * express the structure; HTML block tags in the input turn off Markdown's block syntax.
+ *
+ * @param iterable<\Dom\Node> $nodes
+ */
+function markdownFallbackHtml(iterable $nodes): string
+{
+    $html = '';
+    foreach ($nodes as $node) {
+        if ($node instanceof \Dom\Text) {
+            $html .= markdownEscapeText($node->data);
+            continue;
+        }
+        if (!$node instanceof \Dom\Element) {
+            continue;
+        }
+        $name = strtolower($node->localName);
+        $inner = markdownFallbackHtml($node->childNodes);
+        $html .= match ($name) {
+            'br' => '<br>',
+            'a' => '<a href="' . escape($node->getAttribute('href')) . '">' . $inner . '</a>',
+            default => '<' . $name . '>' . $inner . '</' . $name . '>',
+        };
+    }
+
+    return $html;
 }
 
 /** Plain-text excerpt of stored description markup for list rows (not HTML-escaped). */

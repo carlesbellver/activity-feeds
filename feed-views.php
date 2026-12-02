@@ -232,7 +232,7 @@ $itemHelp = 'Optional. Basic formatting allowed: b, strong, i, em, p, br, ul, ol
             <input type="hidden" name="csrf_token" value="<?= escape(csrfToken()) ?>">
             <input type="hidden" name="action" value="create_item">
             <input type="hidden" name="feed" value="<?= escape($feed['slug']) ?>">
-            <?php renderField('item-title', 'title', 'Title', $formValues['title'] ?? '', $fieldErrors['title'] ?? null, 'What happened?', FEED_TITLE_MAX_BYTES, false, true, true); ?>
+            <?php renderField('item-title', 'title', 'Title', $formValues['title'] ?? '', $fieldErrors['title'] ?? null, 'What happened?', FEED_TITLE_MAX_BYTES, false, false, true); ?>
             <?php renderField('item-link', 'link', 'Link', $formValues['link'] ?? '', $fieldErrors['link'] ?? null, 'Optional. Where readers can learn more, starting with http:// or https://.', FEED_LINK_MAX_BYTES); ?>
             <?php renderField('item-description', 'description', 'Description', $formValues['description'] ?? '', $fieldErrors['description'] ?? null, $itemHelp, ITEM_DESCRIPTION_INPUT_MAX_BYTES, true); ?>
             <button class="button" type="submit">Add item<span aria-hidden="true">→</span></button>
@@ -249,13 +249,13 @@ $itemHelp = 'Optional. Basic formatting allowed: b, strong, i, em, p, br, ul, ol
             <?php foreach ($feed['items'] as $listedItem): ?>
                 <li class="item-row">
                     <div class="item-summary">
-                        <strong class="item-title"><?= escape($listedItem['title']) ?></strong>
+                        <?php $excerpt = itemExcerpt($listedItem['description']); ?>
+                        <strong class="item-title"><?= escape($listedItem['title'] !== '' ? $listedItem['title'] : $excerpt) ?></strong>
                         <small>
                             <?php if ($listedItem['published'] > 0): ?><?= escape(gmdate('M j, Y H:i', $listedItem['published'])) ?> UTC<?php endif; ?>
                             <?php if ($listedItem['link'] !== ''): ?>· <a href="<?= escape($listedItem['link']) ?>" rel="noopener noreferrer">Link</a><?php endif; ?>
                         </small>
-                        <?php $excerpt = itemExcerpt($listedItem['description']); ?>
-                        <?php if ($excerpt !== ''): ?>
+                        <?php if ($listedItem['title'] !== '' && $excerpt !== ''): ?>
                             <p class="item-excerpt"><?= escape($excerpt) ?></p>
                         <?php endif; ?>
                     </div>
@@ -280,7 +280,7 @@ $itemHelp = 'Optional. Basic formatting allowed: b, strong, i, em, p, br, ul, ol
     </nav>
     <header class="form-header">
         <p class="eyebrow">Edit item</p>
-        <h2 class="page-title"><?= escape($item['title']) ?></h2>
+        <h2 class="page-title"><?= escape($item['title'] !== '' ? $item['title'] : itemExcerpt($item['description'])) ?></h2>
     </header>
 
     <?php
@@ -295,7 +295,7 @@ $itemHelp = 'Optional. Basic formatting allowed: b, strong, i, em, p, br, ul, ol
         <input type="hidden" name="action" value="update_item">
         <input type="hidden" name="feed" value="<?= escape($feed['slug']) ?>">
         <input type="hidden" name="item" value="<?= escape($item['id']) ?>">
-        <?php renderField('item-title', 'title', 'Title', $itemValues['title'] ?? '', $fieldErrors['title'] ?? null, 'What happened?', FEED_TITLE_MAX_BYTES, false, true, true); ?>
+        <?php renderField('item-title', 'title', 'Title', $itemValues['title'] ?? '', $fieldErrors['title'] ?? null, 'What happened?', FEED_TITLE_MAX_BYTES, false, false, true); ?>
         <?php renderField('item-link', 'link', 'Link', $itemValues['link'] ?? '', $fieldErrors['link'] ?? null, 'Optional. Starts with http:// or https://.', FEED_LINK_MAX_BYTES); ?>
         <?php renderField('item-description', 'description', 'Description', $itemValues['description'] ?? '', $fieldErrors['description'] ?? null, $itemHelp, ITEM_DESCRIPTION_INPUT_MAX_BYTES, true); ?>
         <div class="form-actions">

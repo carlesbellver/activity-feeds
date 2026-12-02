@@ -6,7 +6,7 @@ declare(strict_types=1);
  *
  * Send the key as the "key" body field or an "Authorization: Bearer <key>" header
  * (never in the query string, which web servers log). The body is form-encoded or JSON
- * with title (required), link, and description. There is no session or cookie here.
+ * with title, link, and description (title or description is required). There is no session or cookie here.
  */
 
 require_once __DIR__ . '/config.php';

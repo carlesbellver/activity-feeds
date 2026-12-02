@@ -717,7 +717,7 @@ function itemFieldErrors(string $title, string $link, string $rawDescription): a
 {
     $errors = [];
     $problems = [
-        'title' => textFieldError($title, 'The title', FEED_TITLE_MAX_BYTES, true, true),
+        'title' => textFieldError($title, 'The title', FEED_TITLE_MAX_BYTES, false, true),
         'link' => webAddressError($link, 'The link', false),
         'description' => textFieldError($rawDescription, 'The description', ITEM_DESCRIPTION_INPUT_MAX_BYTES, false, false),
     ];
@@ -744,6 +744,10 @@ function prepareItem(string $title, string $link, string $rawDescription): array
         $descriptionHtml = sanitizeItemHtml($rawDescription);
         if (strlen($descriptionHtml) > ITEM_DESCRIPTION_MAX_BYTES) {
             $errors['description'] = 'The description is too long (at most ' . ITEM_DESCRIPTION_MAX_BYTES . ' bytes).';
+        }
+        // RSS 2.0 requires at least one of title or description in each item.
+        if ($title === '' && $descriptionHtml === '') {
+            $errors['title'] = 'Add a title or a description.';
         }
     }
 

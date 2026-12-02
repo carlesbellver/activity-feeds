@@ -142,7 +142,7 @@ button, input, textarea { font: inherit; }
 .card-wide { width: min(100%, 48rem); }
 .form-header { margin-bottom: 2rem; }
 .eyebrow { margin: 0 0 .85rem; color: var(--green); font-size: .75rem; font-weight: 750; letter-spacing: .15em; text-transform: uppercase; }
-h2 { margin: 0; font-family: Georgia, "Times New Roman", serif; font-size: clamp(1.65rem, 3vw, 2.5rem); font-weight: 500; letter-spacing: -.035em; line-height: 1.05; }
+h2 { margin: 0; font-size: clamp(1.65rem, 3vw, 2.5rem); font-weight: 500; letter-spacing: -.035em; line-height: 1.05; }
 .form-header > p:last-child, .lede { margin: 1rem 0 0; color: var(--muted); line-height: 1.6; }
 
 .auth-form { display: grid; gap: 1.35rem; }
@@ -231,20 +231,20 @@ a.button { text-decoration: none; }
 .row-actions form { margin: 0; }
 
 .item-form { margin-bottom: 2rem; padding: 1.4rem; background: rgba(220, 232, 223, .45); border: 1px solid var(--line); border-radius: .55rem; }
-.item-form h3, .list-heading { margin: 0 0 1.1rem; font-family: Georgia, "Times New Roman", serif; font-size: 1.4rem; font-weight: 500; }
+.item-form h3, .list-heading { margin: 0 0 1.1rem; font-size: 1.4rem; font-weight: 500; }
 .list-heading { margin-bottom: .75rem; }
 
 .slug-address { margin: -.7rem 0 0; color: var(--muted); font-size: .8rem; overflow-wrap: anywhere; }
 .slug-address code, .feed-summary code { color: var(--green-dark); font-weight: 700; }
 
 .feed-address { margin-top: 2.5rem; padding-top: 2rem; border-top: 1px solid var(--line); }
-.feed-address h3 { margin: 0; font-family: Georgia, "Times New Roman", serif; font-size: 1.55rem; font-weight: 500; }
+.feed-address h3 { margin: 0; font-size: 1.55rem; font-weight: 500; }
 .feed-address p { margin: .75rem 0 1rem; color: var(--muted); font-size: .88rem; line-height: 1.6; }
 .copy-field { display: flex; gap: .5rem; align-items: center; }
 .copy-field input { min-width: 0; font-size: .85rem; }
 
 .account-deletion { margin-top: 2.5rem; padding-top: 2rem; border-top: 1px solid var(--line); }
-.account-deletion h3 { margin: 0; font-family: Georgia, "Times New Roman", serif; font-size: 1.55rem; font-weight: 500; }
+.account-deletion h3 { margin: 0; font-size: 1.55rem; font-weight: 500; }
 .account-deletion p { margin: .75rem 0 1.25rem; color: var(--muted); font-size: .88rem; line-height: 1.6; }
 
 .notice { margin: 0 0 1.25rem; padding: .8rem 1rem; border-radius: .4rem; font-size: .85rem; line-height: 1.45; }

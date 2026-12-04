@@ -164,6 +164,12 @@ $itemHelp = 'Optional. Markdown allowed: **bold**, *italics*, [links](https://ex
     $apiSecret = readApiKey((string) $_SESSION['username'], $feed['slug']);
     $apiToken = $apiSecret === null ? '' : apiToken((string) $_SESSION['username'], $feed['slug'], $apiSecret);
     ?>
+    <section class="feed-address" aria-labelledby="bookmarklet-heading">
+        <h3 id="bookmarklet-heading">Add items from any web page</h3>
+        <p>Drag this button to your browser’s bookmarks bar. On any page, optionally select some text, then click the bookmark: this feed’s “Add an item” form opens in a new tab with the page’s title and address, and the selected text as a quote. Check it, then click Add item.</p>
+        <p><a class="button button-small button-secondary" href="<?= escape(bookmarkletCode($feed['slug'])) ?>">Add to <?= escape($feed['title']) ?></a></p>
+    </section>
+
     <section class="feed-address" aria-labelledby="api-heading">
         <h3 id="api-heading">Add items by API</h3>
         <p>Scripts can add items to this feed with an HTTP POST. The key below works for this feed only and can do nothing but add items. Keep it secret, and regenerate it if it leaks.</p>

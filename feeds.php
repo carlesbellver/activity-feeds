@@ -140,7 +140,8 @@ function publicFeedUrl(string $username, string $slug): string
     return ($https ? 'https' : 'http') . '://' . $host . $basePath . '/' . strtolower($username) . '/' . $slug . '.xml';
 }
 
-function apiUrl(): string
+/** Absolute URL of a file in this app's directory, such as api.php. */
+function appUrl(string $file): string
 {
     $https = !empty($_SERVER['HTTPS']) && $_SERVER['HTTPS'] !== 'off';
     $host = (string) ($_SERVER['HTTP_HOST'] ?? '');
@@ -149,7 +150,42 @@ function apiUrl(): string
     }
     $basePath = rtrim(str_replace('\\', '/', dirname($_SERVER['SCRIPT_NAME'] ?? '/')), '/');
 
-    return ($https ? 'https' : 'http') . '://' . $host . $basePath . '/api.php';
+    return ($https ? 'https' : 'http') . '://' . $host . $basePath . '/' . $file;
+}
+
+function apiUrl(): string
+{
+    return appUrl('api.php');
+}
+
+/**
+ * A javascript: bookmarklet that opens this feed's add-item form in a new tab, prefilled
+ * with the current page's title and address and any selected text as a Markdown quote.
+ * The selection's Markdown and HTML characters are escaped so it stays plain text, and it
+ * is shortened if needed to keep the request URL within what web servers accept.
+ */
+function bookmarkletCode(string $slug): string
+{
+    $target = appUrl('index.php') . '?' . http_build_query(['view' => 'feed', 'feed' => $slug], '', '&', PHP_QUERY_RFC3986);
+    $script = <<<'JS'
+        (() => {
+            let s = String(getSelection()).replace(/\r\n?/g, '\n').replace(/\n\s*\n+/g, '\n').trim();
+            let cut = false;
+            while (encodeURIComponent(s).length > 5000) { s = s.slice(0, -50); cut = true; }
+            const u = new URL(TARGET);
+            u.searchParams.set('title', document.title.trim());
+            u.searchParams.set('link', location.href);
+            if (s) {
+                s = s.replace(/[\\*_[\]]/g, '\\$&').replace(/&(?=#?[a-z0-9]+;)/gi, '&amp;').replace(/</g, '&lt;');
+                u.searchParams.set('description', (s.trim() + (cut ? '…' : '')).split('\n').map((l) => '> ' + l.trim()).join('\n'));
+            }
+            u.hash = 'add-item';
+            window.open(u.href, '_blank');
+        })()
+        JS;
+    $script = preg_replace('/\s*\n\s*/', '', $script) ?? $script;
+
+    return 'javascript:' . rawurlencode(str_replace('TARGET', json_encode($target, JSON_UNESCAPED_SLASHES), $script));
 }
 
 /**

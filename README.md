@@ -17,3 +17,6 @@ installation, and deployment instructions.
    descriptions are shortened to fit. Edits and deletions are not sent. Posting needs PHP's
    curl extension.
 4. **RSS icon.** The favicon and header logo are now a feed icon.
+5. **Bookmarklet.** Each feed's settings page has a bookmarklet that opens the feed's
+   "Add an item" form prefilled with the current page's title, address, and selected text
+   as a quote.

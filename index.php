@@ -530,6 +530,20 @@ if ($requestedView === 'settings' && isset($_SESSION['username'])) {
     $view = 'login';
 }
 
+// The bookmarklet opens a feed page with title, link, and description in the query string
+// to prefill the add-item form. Signed-out users get the prefilled form after they sign in.
+$bookmarkletValues = array_filter(
+    ['title' => queryString('title'), 'link' => queryString('link'), 'description' => queryString('description')],
+    static fn (string $value): bool => $value !== ''
+);
+if ($_SERVER['REQUEST_METHOD'] === 'GET' && $requestedView === 'feed' && $bookmarkletValues !== []) {
+    if (isset($_SESSION['username'])) {
+        $formValues = $bookmarkletValues;
+    } else {
+        $_SESSION['pending_item'] = ['feed' => queryString('feed')] + $bookmarkletValues;
+    }
+}
+
 $fieldErrors = [];
 $oldUsername = '';
 
@@ -747,6 +761,11 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
                     unset($_SESSION['csrf_token']);
                     resetLoginAttempts($oldUsername);
                     recordEvent('login_success', $oldUsername);
+                    $pendingItem = $_SESSION['pending_item'] ?? null;
+                    unset($_SESSION['pending_item']);
+                    if (is_array($pendingItem)) {
+                        redirect('feed', $pendingItem);
+                    }
                     redirect();
                 }
 

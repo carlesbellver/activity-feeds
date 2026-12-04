@@ -655,7 +655,10 @@ function deleteItem(string $username, string $slug, string $itemId): bool
 
 function isHttpUrl(string $value): bool
 {
-    if (filter_var($value, FILTER_VALIDATE_URL) === false) {
+    // FILTER_VALIDATE_URL accepts only ASCII, so check a copy with non-ASCII characters
+    // percent-encoded (…/Tasmània → …/Tasm%C3%A0nia); the link itself is kept as typed.
+    $ascii = preg_replace_callback('/[^\x00-\x7F]+/', static fn (array $m): string => rawurlencode($m[0]), $value) ?? '';
+    if (filter_var($ascii, FILTER_VALIDATE_URL) === false) {
         return false;
     }
     $scheme = parse_url($value, PHP_URL_SCHEME);

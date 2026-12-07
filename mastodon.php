@@ -219,7 +219,7 @@ function postItemToMastodon(string $username, string $itemId, string $title, str
         return null;
     }
 
-    $status = mastodonStatusText($link ? null : $title, $descriptionHtml, $link, $connection['maxCharacters'], $connection['urlLength']);
+    $status = mastodonStatusText($link ? "" : $title, $descriptionHtml, $link, $connection['maxCharacters'], $connection['urlLength']);
     $response = mastodonRequest('POST', $connection['server'], '/api/v1/statuses', $connection['token'],
         ['status' => $status], ['Idempotency-Key: ' . $itemId]);
 

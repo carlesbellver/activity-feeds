@@ -277,6 +277,18 @@ $itemHelp = 'Optional. Markdown allowed: **bold**, *italics*, [links](https://ex
             <?php renderField('item-title', 'title', 'Title', $formValues['title'] ?? '', $fieldErrors['title'] ?? null, 'What happened?', FEED_TITLE_MAX_BYTES, false, false, true); ?>
             <?php renderField('item-link', 'link', 'Link', $formValues['link'] ?? '', $fieldErrors['link'] ?? null, 'Optional. Where readers can learn more, starting with http:// or https://.', FEED_LINK_MAX_BYTES); ?>
             <?php renderField('item-description', 'description', 'Description', $formValues['description'] ?? '', $fieldErrors['description'] ?? null, $itemHelp, ITEM_DESCRIPTION_INPUT_MAX_BYTES, true); ?>
+            <div class="field">
+                <label for="item-published">Date</label>
+                <?php // A script sends the device's time zone offset with it (see index.php); without it, UTC. ?>
+                <input id="item-published" name="published" type="datetime-local" value="<?= escape($formValues['published'] ?? '') ?>"
+                       data-timezone-offset="item-timezone-offset"
+                       aria-describedby="item-published-help<?= isset($fieldErrors['published']) ? ' item-published-error' : '' ?>"<?= isset($fieldErrors['published']) ? ' aria-invalid="true"' : '' ?>>
+                <input type="hidden" id="item-timezone-offset" name="tz_offset" value="">
+                <small id="item-published-help">Optional. Leave empty to use the current date and time.</small>
+                <?php if (isset($fieldErrors['published'])): ?>
+                    <small class="field-error" id="item-published-error"><?= escape($fieldErrors['published']) ?></small>
+                <?php endif; ?>
+            </div>
             <?php $mastodonConnection = readMastodonConnection((string) $_SESSION['username']); ?>
             <?php if ($mastodonConnection !== null): ?>
                 <?php // Ticked on a fresh form; after Preview or an error, keep what the user chose. ?>

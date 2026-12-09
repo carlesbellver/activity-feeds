@@ -1102,6 +1102,19 @@ $wideCard = in_array($view, ['home', 'feed', 'item-edit'], true);
         });
     }
 
+    // Date fields are in the device's time zone; send its offset for the chosen date, so
+    // daylight saving time is taken into account.
+    document.querySelectorAll('input[data-timezone-offset]').forEach((dateInput) => {
+        const offsetInput = document.getElementById(dateInput.dataset.timezoneOffset);
+        if (!offsetInput || !dateInput.form) {
+            return;
+        }
+        dateInput.form.addEventListener('submit', () => {
+            const date = dateInput.value ? new Date(dateInput.value) : null;
+            offsetInput.value = date && !Number.isNaN(date.getTime()) ? String(date.getTimezoneOffset()) : '';
+        });
+    });
+
     document.querySelectorAll('form[data-confirm]').forEach((form) => {
         form.addEventListener('submit', (event) => {
             if (!window.confirm(form.dataset.confirm)) {

@@ -617,9 +617,11 @@ function deleteFeed(string $username, string $slug): bool
     }) === true;
 }
 
-function createItem(string $username, string $slug, string $title, string $link, string $descriptionHtml): ?string
+/** Adds an item dated $published (a Unix timestamp; now when null) and returns its id. */
+function createItem(string $username, string $slug, string $title, string $link, string $descriptionHtml, ?int $published = null): ?string
 {
-    $itemId = withFeedsLock($username, static function () use ($username, $slug, $title, $link, $descriptionHtml): ?string {
+    $published ??= time();
+    $itemId = withFeedsLock($username, static function () use ($username, $slug, $title, $link, $descriptionHtml, $published): ?string {
         $path = feedPath($username, $slug);
         $document = loadFeedDocument($path);
         $channel = $document === null ? null : channelOf($document);
@@ -629,11 +631,20 @@ function createItem(string $username, string $slug, string $title, string $link,
 
         $items = itemElements($channel);
         $itemId = bin2hex(random_bytes(8));
-        $item = buildItemElement($document, $itemId, $title, $link, $descriptionHtml, gmdate(DATE_RSS));
-        // Newest first: readers sort by pubDate, and humans reading the XML expect it.
-        $channel->insertBefore($item, $items[0] ?? null);
+        $item = buildItemElement($document, $itemId, $title, $link, $descriptionHtml, gmdate(DATE_RSS, $published));
+        // Newest first: readers sort by pubDate, and humans reading the XML expect it. An item
+        // with an earlier date goes before the first item that is not newer than it.
+        $next = null;
+        foreach ($items as $existing) {
+            $existingDate = strtotime(childText($existing, 'pubDate'));
+            if ($existingDate === false || $existingDate <= $published) {
+                $next = $existing;
+                break;
+            }
+        }
+        $channel->insertBefore($item, $next);
         // Rolling feed: items are stored newest first, so drop from the end once over the cap.
-        foreach (array_slice(array_merge([$item], $items), maxItemsPerFeed()) as $evicted) {
+        foreach (array_slice(itemElements($channel), maxItemsPerFeed()) as $evicted) {
             $channel->removeChild($evicted);
         }
         touchFeed($document, $channel);
@@ -751,6 +762,45 @@ function feedFieldErrors(string $slug, string $title, string $link, string $desc
     }
 
     return $errors;
+}
+
+/**
+ * Parses the add-item form's optional date, "YYYY-MM-DDTHH:MM" from a datetime-local input.
+ * $offsetMinutes is the browser's time zone offset for that date, as JavaScript's
+ * getTimezoneOffset() gives it (minutes behind UTC); without it the time is read as UTC.
+ *
+ * @return array{timestamp: ?int, error: ?string} timestamp is null when no date was given
+ */
+function parseItemDate(string $value, string $offsetMinutes): array
+{
+    $value = trim($value);
+    if ($value === '') {
+        return ['timestamp' => null, 'error' => null];
+    }
+    $date = false;
+    if (preg_match('/\A\d{4}-\d{2}-\d{2}T\d{2}:\d{2}(:\d{2})?\z/', $value, $matches) === 1) {
+        $format = isset($matches[1]) ? '!Y-m-d\TH:i:s' : '!Y-m-d\TH:i';
+        $date = DateTimeImmutable::createFromFormat($format, $value, new DateTimeZone('UTC'));
+        $problems = DateTimeImmutable::getLastErrors();
+        if ($problems !== false && ($problems['warning_count'] > 0 || $problems['error_count'] > 0)) {
+            $date = false;
+        }
+    }
+    if ($date === false) {
+        return ['timestamp' => null, 'error' => 'Enter a valid date and time.'];
+    }
+
+    $offset = preg_match('/\A-?\d{1,4}\z/', trim($offsetMinutes)) === 1 ? (int) trim($offsetMinutes) : 0;
+    $timestamp = $date->getTimestamp() + (abs($offset) <= 18 * 60 ? $offset : 0) * 60;
+    if ($timestamp < 0) {
+        return ['timestamp' => null, 'error' => 'Use a date after 1970.'];
+    }
+    // A day of slack covers clock and time zone differences.
+    if ($timestamp > time() + 86400) {
+        return ['timestamp' => null, 'error' => 'The date can’t be in the future.'];
+    }
+
+    return ['timestamp' => $timestamp, 'error' => null];
 }
 
 /** @return array<string, string> */
@@ -1235,6 +1285,7 @@ function handleFeedAction(string $action, string $username): array
     // The add-item form's "Post to Mastodon" checkbox (shown only when Mastodon is connected).
     $postToMastodon = postString('post_to_mastodon') === '1';
     $values['post_to_mastodon'] = $postToMastodon ? '1' : '0';
+    $values['published'] = trim(postString('published'));
 
     if ($action === 'create_feed') {
         $errors = feedFieldErrors($newSlug, $title, $link, $description);
@@ -1319,11 +1370,15 @@ function handleFeedAction(string $action, string $username): array
 
     if ($action === 'create_item') {
         ['errors' => $errors, 'html' => $descriptionHtml] = prepareItem($title, $link, $description);
+        ['timestamp' => $published, 'error' => $dateError] = parseItemDate($values['published'], postString('tz_offset'));
+        if ($dateError !== null) {
+            $errors['published'] = $dateError;
+        }
         if ($errors === [] && $previewing) {
             return feedActionResult('feed', [], $values, $slug, '', itemPreview($username, $title, $link, $descriptionHtml, $postToMastodon));
         }
         if ($errors === []) {
-            $newItemId = createItem($username, $slug, $title, $link, $descriptionHtml);
+            $newItemId = createItem($username, $slug, $title, $link, $descriptionHtml, $published);
             if ($newItemId !== null) {
                 recordEvent('item_created', $username);
                 $mastodon = $postToMastodon ? postItemToMastodon($username, $newItemId, $title, $link, $descriptionHtml) : null;

@@ -7,7 +7,8 @@ declare(strict_types=1);
  * Send the key as the "key" body field or an "Authorization: Bearer <key>" header
  * (never in the query string, which web servers log). The body is form-encoded or JSON
  * with title, link, and description (title or description is required). There is no session or cookie here.
- * If the feed's owner has connected Mastodon, the new item is also posted there.
+ * If the feed's owner has connected Mastodon, the new item is also posted there, unless the
+ * body has mastodon=false (JSON false, or "false", "0", "no", or "off").
  */
 
 require_once __DIR__ . '/config.php';
@@ -109,8 +110,13 @@ $response = [
     'url' => publicFeedUrl($target['username'], $target['slug']),
 ];
 // Only present when the user has connected Mastodon; a failed post does not undo the item.
-$mastodon = postItemToMastodon($target['username'], $itemId, $title, $link, $descriptionHtml);
-if ($mastodon !== null) {
+$mastodonField = $input['mastodon'] ?? true;
+$skipMastodon = $mastodonField === false || $mastodonField === 0
+    || (is_string($mastodonField) && in_array(strtolower(trim($mastodonField)), ['false', '0', 'no', 'off'], true));
+$mastodon = $skipMastodon ? null : postItemToMastodon($target['username'], $itemId, $title, $link, $descriptionHtml);
+if ($skipMastodon && readMastodonConnection($target['username']) !== null) {
+    $response['mastodon'] = 'skipped';
+} elseif ($mastodon !== null) {
     $response['mastodon'] = $mastodon['posted'] ? 'posted' : 'failed';
     if (!$mastodon['posted']) {
         $response['mastodon_error'] = $mastodon['error'];

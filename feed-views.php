@@ -223,7 +223,7 @@ $itemHelp = 'Optional. Markdown allowed: **bold**, *italics*, [links](https://ex
             </div>
             <p>Example (<code>link</code> and <code>description</code> are optional; <code>description</code> may use Markdown):</p>
             <pre class="code-example"><?= escape("curl -X POST " . apiUrl() . " \\\n  -d key=" . $apiToken . " \\\n  -d title=\"Finished reading Dune\" \\\n  -d link=https://example.com/dune \\\n  -d description=\"Loved it.\"") ?></pre>
-            <p>You can also send <code>Authorization: Bearer &lt;key&gt;</code> and a JSON body. Changing this feed's slug changes the key's prefix, so update your scripts if you rename it.</p>
+            <p>You can also send <code>Authorization: Bearer &lt;key&gt;</code> and a JSON body. Add <code>mastodon=false</code> to add an item without posting it to Mastodon. Changing this feed's slug changes the key's prefix, so update your scripts if you rename it.</p>
             <div class="row-actions">
                 <form method="post" action="<?= escape(feedPageUrl('feed-edit', $feed['slug'])) ?>"
                       data-confirm="Generate a new key? The current key will stop working immediately.">

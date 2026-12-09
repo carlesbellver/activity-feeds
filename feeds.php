@@ -1184,11 +1184,35 @@ function itemExcerpt(string $storedHtml, int $maxCharacters = 160): string
 /**
  * @param array<string, string> $errors
  * @param array<string, string> $values
- * @return array{view: string, errors: array<string, string>, values: array<string, string>, slug: string, itemId: string}
+ * @param array{title: string, link: string, html: string, mastodon: ?string, mastodonLength: int, mastodonMax: int}|null $preview
+ * @return array{view: string, errors: array<string, string>, values: array<string, string>, slug: string, itemId: string,
+ *     preview: array{title: string, link: string, html: string, mastodon: ?string, mastodonLength: int, mastodonMax: int}|null}
  */
-function feedActionResult(string $view, array $errors, array $values, string $slug, string $itemId): array
+function feedActionResult(string $view, array $errors, array $values, string $slug, string $itemId, ?array $preview = null): array
 {
-    return ['view' => $view, 'errors' => $errors, 'values' => $values, 'slug' => $slug, 'itemId' => $itemId];
+    return ['view' => $view, 'errors' => $errors, 'values' => $values, 'slug' => $slug, 'itemId' => $itemId, 'preview' => $preview];
+}
+
+/**
+ * What a valid item would look like, for the Preview button: its stored description HTML and,
+ * for new items when the user has connected Mastodon, the exact post text.
+ *
+ * @return array{title: string, link: string, html: string, mastodon: ?string, mastodonLength: int, mastodonMax: int}
+ */
+function itemPreview(string $username, string $title, string $link, string $descriptionHtml, bool $isNew): array
+{
+    $connection = $isNew ? readMastodonConnection($username) : null;
+    $post = $connection === null ? null
+        : mastodonStatusText($title, $descriptionHtml, $link, $connection['maxCharacters'], $connection['urlLength']);
+
+    return [
+        'title' => $title,
+        'link' => $link,
+        'html' => $descriptionHtml,
+        'mastodon' => $post,
+        'mastodonLength' => $post === null ? 0 : mastodonLength($post, $connection['urlLength']),
+        'mastodonMax' => $connection['maxCharacters'] ?? 0,
+    ];
 }
 
 /**
@@ -1287,8 +1311,13 @@ function handleFeedAction(string $action, string $username): array
         return feedActionResult('feed-edit', ['form' => 'The feed could not be deleted. Please try again.'], [], $slug, '');
     }
 
+    $previewing = postString('preview') === '1';
+
     if ($action === 'create_item') {
         ['errors' => $errors, 'html' => $descriptionHtml] = prepareItem($title, $link, $description);
+        if ($errors === [] && $previewing) {
+            return feedActionResult('feed', [], $values, $slug, '', itemPreview($username, $title, $link, $descriptionHtml, true));
+        }
         if ($errors === []) {
             $newItemId = createItem($username, $slug, $title, $link, $descriptionHtml);
             if ($newItemId !== null) {
@@ -1324,6 +1353,9 @@ function handleFeedAction(string $action, string $username): array
 
     if ($action === 'update_item') {
         ['errors' => $errors, 'html' => $descriptionHtml] = prepareItem($title, $link, $description);
+        if ($errors === [] && $previewing) {
+            return feedActionResult('item-edit', [], $values, $slug, $itemId, itemPreview($username, $title, $link, $descriptionHtml, false));
+        }
         if ($errors === []) {
             if (updateItem($username, $slug, $itemId, $title, $link, $descriptionHtml)) {
                 recordEvent('item_updated', $username);

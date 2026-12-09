@@ -518,6 +518,8 @@ $requestedView = $_GET['view'] ?? null;
 $slug = '';
 $itemId = '';
 $formValues = [];
+// Set when the Preview button was used on an item form (see itemPreview()).
+$itemPreview = null;
 if ($requestedView === 'settings' && isset($_SESSION['username'])) {
     $view = 'settings';
 } elseif (is_string($requestedView) && in_array($requestedView, FEED_VIEWS, true) && isset($_SESSION['username'])) {
@@ -665,6 +667,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
             $formValues = $feedResult['values'];
             $slug = $feedResult['slug'];
             $itemId = $feedResult['itemId'];
+            $itemPreview = $feedResult['preview'];
         }
 
         $oldUsername = trim((string) ($_POST['username'] ?? ''));

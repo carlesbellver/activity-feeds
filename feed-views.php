@@ -4,7 +4,7 @@ declare(strict_types=1);
 /**
  * HTML for the signed-in feed views, included inside the card by index.php.
  * Uses the request state prepared there: $view, $flash, $fieldErrors, $formValues,
- * $feeds, $feed, $item, $feedId, and $itemId.
+ * $itemPreview, $feeds, $feed, $item, $feedId, and $itemId.
  */
 
 if (!function_exists('renderField')) {
@@ -45,6 +45,42 @@ if (!function_exists('renderField')) {
                 <small class="field-error" id="<?= escape($id) ?>-error"><?= escape($error) ?></small>
             <?php endif; ?>
         </div>
+        <?php
+    }
+}
+
+if (!function_exists('renderItemPreview')) {
+    /**
+     * Shows an item as it would be saved. The description is the sanitized HTML that goes
+     * into the feed (only whitelisted tags and checked links), so it is output as is.
+     *
+     * @param array{title: string, link: string, html: string, mastodon: ?string, mastodonLength: int, mastodonMax: int}|null $preview
+     */
+    function renderItemPreview(?array $preview): void
+    {
+        if ($preview === null) {
+            return;
+        }
+        ?>
+        <section class="item-preview" id="item-preview" aria-labelledby="item-preview-heading">
+            <h4 id="item-preview-heading">Preview <small>(not saved yet)</small></h4>
+            <div class="item-preview-body">
+                <?php if ($preview['title'] !== ''): ?>
+                    <p class="item-preview-title"><strong><?= escape($preview['title']) ?></strong></p>
+                <?php endif; ?>
+                <?php if ($preview['html'] !== ''): ?>
+                    <div class="item-preview-description"><?= $preview['html'] ?></div>
+                <?php endif; ?>
+                <?php if ($preview['link'] !== ''): ?>
+                    <p><a href="<?= escape($preview['link']) ?>" rel="noopener noreferrer"><?= escape($preview['link']) ?></a></p>
+                <?php endif; ?>
+            </div>
+            <?php if ($preview['mastodon'] !== null): ?>
+                <h4>Mastodon post</h4>
+                <pre class="item-preview-mastodon"><?= escape($preview['mastodon']) ?></pre>
+                <small><?= $preview['mastodonLength'] ?> of <?= $preview['mastodonMax'] ?> characters (links count as a fixed length)</small>
+            <?php endif; ?>
+        </section>
         <?php
     }
 }
@@ -241,8 +277,13 @@ $itemHelp = 'Optional. Markdown allowed: **bold**, *italics*, [links](https://ex
             <?php renderField('item-title', 'title', 'Title', $formValues['title'] ?? '', $fieldErrors['title'] ?? null, 'What happened?', FEED_TITLE_MAX_BYTES, false, false, true); ?>
             <?php renderField('item-link', 'link', 'Link', $formValues['link'] ?? '', $fieldErrors['link'] ?? null, 'Optional. Where readers can learn more, starting with http:// or https://.', FEED_LINK_MAX_BYTES); ?>
             <?php renderField('item-description', 'description', 'Description', $formValues['description'] ?? '', $fieldErrors['description'] ?? null, $itemHelp, ITEM_DESCRIPTION_INPUT_MAX_BYTES, true); ?>
-            <button class="button" type="submit">Add item<span aria-hidden="true">→</span></button>
+            <div class="form-actions">
+                <button class="button" type="submit">Add item<span aria-hidden="true">→</span></button>
+                <button class="button button-secondary" type="submit" name="preview" value="1"
+                        formaction="<?= escape(feedPageUrl('feed', $feed['slug'])) ?>#item-preview">Preview</button>
+            </div>
         </form>
+        <?php renderItemPreview($itemPreview); ?>
     </section>
 
     <?php if ($feed['items'] === []): ?>
@@ -306,7 +347,10 @@ $itemHelp = 'Optional. Markdown allowed: **bold**, *italics*, [links](https://ex
         <?php renderField('item-description', 'description', 'Description', $itemValues['description'] ?? '', $fieldErrors['description'] ?? null, $itemHelp, ITEM_DESCRIPTION_INPUT_MAX_BYTES, true); ?>
         <div class="form-actions">
             <button class="button" type="submit">Save changes<span aria-hidden="true">→</span></button>
+            <button class="button button-secondary" type="submit" name="preview" value="1"
+                    formaction="<?= escape(feedPageUrl('item-edit', $feed['slug'], $item['id'])) ?>#item-preview">Preview</button>
             <a class="button button-secondary" href="<?= escape(feedPageUrl('feed', $feed['slug'])) ?>">Cancel</a>
         </div>
     </form>
+    <?php renderItemPreview($itemPreview); ?>
 <?php endif; ?>

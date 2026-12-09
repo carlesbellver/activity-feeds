@@ -835,7 +835,8 @@ $wideCard = in_array($view, ['home', 'feed', 'item-edit'], true);
     <meta name="csp-nonce" content="<?= escape($cspNonce) ?>">
     <title><?= escape($title) ?> · <?= escape(APP_NAME) ?></title>
     <link rel="icon" href="favicon.ico" sizes="any">
-    <link rel="stylesheet" href="style.css">
+    <?php // The file's modification time in the address makes browsers fetch it again after each change. ?>
+    <link rel="stylesheet" href="style.css?v=<?= (int) @filemtime(__DIR__ . '/style.css') ?>">
     <?php if ($view === 'signup'): ?>
         <script async defer nonce="<?= escape($cspNonce) ?>"
                 src="https://cdn.jsdelivr.net/gh/altcha-org/altcha/dist/main/altcha.min.js" type="module"></script>

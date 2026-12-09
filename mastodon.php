@@ -219,7 +219,7 @@ function postItemToMastodon(string $username, string $itemId, string $title, str
         return null;
     }
 
-    $status = mastodonStatusText($link ? "" : $title, $descriptionHtml, $link, $connection['maxCharacters'], $connection['urlLength']);
+    $status = mastodonStatusText($title, $descriptionHtml, $link, $connection['maxCharacters'], $connection['urlLength']);
     $response = mastodonRequest('POST', $connection['server'], '/api/v1/statuses', $connection['token'],
         ['status' => $status], ['Idempotency-Key: ' . $itemId]);
 
@@ -240,11 +240,15 @@ function postItemToMastodon(string $username, string $itemId, string $title, str
 
 /**
  * Builds the post: title, description as plain text, and link, separated by blank lines
- * (empty parts are left out). If it is too long for the server, the description is
- * shortened with "…"; the title and link are kept whole.
+ * (empty parts are left out). The title is left out when there is a link, because
+ * Mastodon's preview card for the link already shows the page's title. If the post is too
+ * long for the server, the description is shortened with "…"; the title and link are kept whole.
  */
 function mastodonStatusText(string $title, string $descriptionHtml, string $link, int $maxCharacters, int $urlLength): string
 {
+    if ($link !== '') {
+        $title = '';
+    }
     $compose = static fn (string $description): string => implode("\n\n", array_filter(
         [$title, $description, $link],
         static fn (string $part): bool => $part !== ''

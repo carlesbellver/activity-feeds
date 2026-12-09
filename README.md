@@ -13,10 +13,11 @@ installation, and deployment instructions.
    HTML still works, and the edit form shows Markdown.
 3. **Mastodon cross-posting.** In Settings, users can connect their Mastodon account with a
    server address and an access token (`write:statuses` and `profile` scopes). Each new item
-   is then posted as its title, the description as plain text, and the link; long
-   descriptions are shortened to fit. Edits and deletions are not sent. The add-item form has a
-   "Post to Mastodon" checkbox, and the API accepts `mastodon=false` to skip posting. Posting needs PHP's
-   curl extension.
+   is then posted as its description in plain text plus its link. The title is posted only
+   when there is no link, since the link's preview card already shows the page title. Long
+   descriptions are shortened to fit, and edits and deletions are not sent. The add-item
+   form has a "Post to Mastodon" checkbox, and the API accepts `mastodon=false` to skip
+   posting. Posting needs PHP's curl extension.
 4. **RSS icon.** The favicon and header logo are now a feed icon.
 5. **Bookmarklet.** Each feed's settings page has a bookmarklet that opens the feed's
    "Add an item" form prefilled with the current page's title, address, and selected text

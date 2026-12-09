@@ -277,6 +277,14 @@ $itemHelp = 'Optional. Markdown allowed: **bold**, *italics*, [links](https://ex
             <?php renderField('item-title', 'title', 'Title', $formValues['title'] ?? '', $fieldErrors['title'] ?? null, 'What happened?', FEED_TITLE_MAX_BYTES, false, false, true); ?>
             <?php renderField('item-link', 'link', 'Link', $formValues['link'] ?? '', $fieldErrors['link'] ?? null, 'Optional. Where readers can learn more, starting with http:// or https://.', FEED_LINK_MAX_BYTES); ?>
             <?php renderField('item-description', 'description', 'Description', $formValues['description'] ?? '', $fieldErrors['description'] ?? null, $itemHelp, ITEM_DESCRIPTION_INPUT_MAX_BYTES, true); ?>
+            <?php $mastodonConnection = readMastodonConnection((string) $_SESSION['username']); ?>
+            <?php if ($mastodonConnection !== null): ?>
+                <?php // Ticked on a fresh form; after Preview or an error, keep what the user chose. ?>
+                <label class="checkbox-field">
+                    <input type="checkbox" name="post_to_mastodon" value="1"<?= ($formValues['post_to_mastodon'] ?? '1') === '1' ? ' checked' : '' ?>>
+                    <span>Post to Mastodon as <?= escape($mastodonConnection['account']) ?></span>
+                </label>
+            <?php endif; ?>
             <div class="form-actions">
                 <button class="button" type="submit">Add item<span aria-hidden="true">→</span></button>
                 <button class="button button-secondary" type="submit" name="preview" value="1"

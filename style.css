@@ -231,6 +231,8 @@ a.button { text-decoration: none; }
 .row-actions form { margin: 0; }
 
 .item-form { margin-bottom: 2rem; padding: 1.4rem; background: rgba(220, 232, 223, .45); border: 1px solid var(--line); border-radius: .55rem; }
+.checkbox-field { display: flex; gap: .55rem; align-items: center; font-size: .9rem; cursor: pointer; }
+.checkbox-field input { flex: none; width: 1.05rem; height: 1.05rem; margin: 0; padding: 0; accent-color: var(--green); }
 .item-preview { margin-top: 1.5rem; }
 .item-preview h4 { margin: 0 0 .6rem; font-size: 1rem; font-weight: 600; }
 .item-preview h4 small { font-weight: 400; }

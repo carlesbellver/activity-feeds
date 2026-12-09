@@ -1195,13 +1195,14 @@ function feedActionResult(string $view, array $errors, array $values, string $sl
 
 /**
  * What a valid item would look like, for the Preview button: its stored description HTML and,
- * for new items when the user has connected Mastodon, the exact post text.
+ * when it will be posted to Mastodon (a new item, Mastodon connected, and the checkbox ticked),
+ * the exact post text.
  *
  * @return array{title: string, link: string, html: string, mastodon: ?string, mastodonLength: int, mastodonMax: int}
  */
-function itemPreview(string $username, string $title, string $link, string $descriptionHtml, bool $isNew): array
+function itemPreview(string $username, string $title, string $link, string $descriptionHtml, bool $toMastodon): array
 {
-    $connection = $isNew ? readMastodonConnection($username) : null;
+    $connection = $toMastodon ? readMastodonConnection($username) : null;
     $post = $connection === null ? null
         : mastodonStatusText($title, $descriptionHtml, $link, $connection['maxCharacters'], $connection['urlLength']);
 
@@ -1231,6 +1232,9 @@ function handleFeedAction(string $action, string $username): array
     // 'feed' names the feed being acted on; 'slug' is the (new) file name the user typed.
     $newSlug = trim(postString('slug'));
     $values = ['slug' => $newSlug, 'title' => $title, 'link' => $link, 'description' => $description];
+    // The add-item form's "Post to Mastodon" checkbox (shown only when Mastodon is connected).
+    $postToMastodon = postString('post_to_mastodon') === '1';
+    $values['post_to_mastodon'] = $postToMastodon ? '1' : '0';
 
     if ($action === 'create_feed') {
         $errors = feedFieldErrors($newSlug, $title, $link, $description);
@@ -1316,13 +1320,13 @@ function handleFeedAction(string $action, string $username): array
     if ($action === 'create_item') {
         ['errors' => $errors, 'html' => $descriptionHtml] = prepareItem($title, $link, $description);
         if ($errors === [] && $previewing) {
-            return feedActionResult('feed', [], $values, $slug, '', itemPreview($username, $title, $link, $descriptionHtml, true));
+            return feedActionResult('feed', [], $values, $slug, '', itemPreview($username, $title, $link, $descriptionHtml, $postToMastodon));
         }
         if ($errors === []) {
             $newItemId = createItem($username, $slug, $title, $link, $descriptionHtml);
             if ($newItemId !== null) {
                 recordEvent('item_created', $username);
-                $mastodon = postItemToMastodon($username, $newItemId, $title, $link, $descriptionHtml);
+                $mastodon = $postToMastodon ? postItemToMastodon($username, $newItemId, $title, $link, $descriptionHtml) : null;
                 if ($mastodon === null) {
                     flash('success', 'Item added.');
                 } elseif ($mastodon['posted']) {

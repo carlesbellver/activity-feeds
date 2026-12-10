@@ -9,6 +9,9 @@ declare(strict_types=1);
  * with title, link, and description (title or description is required). There is no session or cookie here.
  * If the feed's owner has connected Mastodon, the new item is also posted there, unless the
  * body has mastodon=false (JSON false, or "false", "0", "no", or "off").
+ *
+ * With action=backup instead, the response is a ZIP of all the key owner's feeds, the same
+ * download as the Backup button in Settings.
  */
 
 require_once __DIR__ . '/config.php';
@@ -87,6 +90,27 @@ if (preg_match('/\ABearer\s+(\S+)\z/i', trim($authorization), $matches) === 1) {
 $target = $token === '' ? null : findFeedForApiToken($token);
 if ($target === null) {
     apiRespond(401, ['error' => 'invalid_key'], ['WWW-Authenticate: Bearer']);
+}
+
+$apiAction = trim(apiField($input, 'action'));
+if ($apiAction === 'backup') {
+    $backup = createFeedsBackup($target['username']);
+    if ($backup['path'] === null) {
+        recordEvent('api_backup_error', $target['username']);
+        apiRespond(500, ['error' => 'backup_failed', 'message' => $backup['error']]);
+    }
+    recordEvent('api_backup_downloaded', $target['username']);
+    $filename = 'activity-feeds-' . strtolower($target['username']) . '-' . gmdate('Y-m-d') . '.zip';
+    http_response_code(200);
+    header('Content-Type: application/zip');
+    header('Content-Disposition: attachment; filename="' . $filename . '"');
+    header('Content-Length: ' . (string) filesize($backup['path']));
+    readfile($backup['path']);
+    @unlink($backup['path']);
+    exit;
+}
+if ($apiAction !== '') {
+    apiRespond(400, ['error' => 'unknown_action']);
 }
 
 $title = trim(apiField($input, 'title'));

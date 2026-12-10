@@ -208,7 +208,7 @@ $itemHelp = 'Optional. Markdown allowed: **bold**, *italics*, [links](https://ex
 
     <section class="feed-address" aria-labelledby="api-heading">
         <h3 id="api-heading">Add items by API</h3>
-        <p>Scripts can add items to this feed with an HTTP POST. The key below works for this feed only and can do nothing but add items. Keep it secret, and regenerate it if it leaks.</p>
+        <p>Scripts can add items to this feed with an HTTP POST. The key below can add items to this feed only, and can also download a backup of all your feeds. Keep it secret, and regenerate it if it leaks.</p>
         <?php if ($apiSecret === null): ?>
             <form method="post" action="<?= escape(feedPageUrl('feed-edit', $feed['slug'])) ?>">
                 <input type="hidden" name="csrf_token" value="<?= escape(csrfToken()) ?>">
@@ -223,7 +223,7 @@ $itemHelp = 'Optional. Markdown allowed: **bold**, *italics*, [links](https://ex
             </div>
             <p>Example (<code>link</code> and <code>description</code> are optional; <code>description</code> may use Markdown):</p>
             <pre class="code-example"><?= escape("curl -X POST " . apiUrl() . " \\\n  -d key=" . $apiToken . " \\\n  -d title=\"Finished reading Dune\" \\\n  -d link=https://example.com/dune \\\n  -d description=\"Loved it.\"") ?></pre>
-            <p>You can also send <code>Authorization: Bearer &lt;key&gt;</code> and a JSON body. Add <code>mastodon=false</code> to add an item without posting it to Mastodon. Changing this feed's slug changes the key's prefix, so update your scripts if you rename it.</p>
+            <p>You can also send <code>Authorization: Bearer &lt;key&gt;</code> and a JSON body. Add <code>mastodon=false</code> to add an item without posting it to Mastodon. To download a backup ZIP of all your feeds, send <code>action=backup</code> instead of an item. Changing this feed's slug changes the key's prefix, so update your scripts if you rename it.</p>
             <div class="row-actions">
                 <form method="post" action="<?= escape(feedPageUrl('feed-edit', $feed['slug'])) ?>"
                       data-confirm="Generate a new key? The current key will stop working immediately.">

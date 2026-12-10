@@ -27,4 +27,5 @@ installation, and deployment instructions.
 7. **Item date.** The add-item form has an optional date and time, in the device's time
    zone; empty means now. Items stay in newest-first order by date.
 8. **Backup.** Settings has a button to download all of the user's feeds as a ZIP of their
-   RSS files (no API keys or tokens). It needs PHP's zip extension.
+   RSS files (no API keys or tokens). Any feed's API key can download the same ZIP by
+   posting `action=backup` to `api.php`. It needs PHP's zip extension.

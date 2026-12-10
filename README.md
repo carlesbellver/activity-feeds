@@ -22,3 +22,9 @@ installation, and deployment instructions.
 5. **Bookmarklet.** Each feed's settings page has a bookmarklet that opens the feed's
    "Add an item" form prefilled with the current page's title, address, and selected text
    as a quote.
+6. **Preview before saving.** The add-item and edit-item forms have a Preview button that
+   shows the item as it will be stored and, for new items, the exact Mastodon post.
+7. **Item date.** The add-item form has an optional date and time, in the device's time
+   zone; empty means now. Items stay in newest-first order by date.
+8. **Backup.** Settings has a button to download all of the user's feeds as a ZIP of their
+   RSS files (no API keys or tokens). It needs PHP's zip extension.

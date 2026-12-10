@@ -617,6 +617,56 @@ function deleteFeed(string $username, string $slug): bool
     }) === true;
 }
 
+/**
+ * Writes a ZIP of the user's feeds to a temporary file, for download. It holds only the
+ * <slug>.xml feed files, never API keys, the Mastodon token, or the password hash. Feeds are
+ * read under the feeds lock, so each copy is complete. The caller deletes the file.
+ *
+ * @return array{path: ?string, error: ?string}
+ */
+function createFeedsBackup(string $username): array
+{
+    if (!class_exists('ZipArchive')) {
+        return ['path' => null, 'error' => 'This web server can’t create ZIP files (PHP’s zip extension is missing).'];
+    }
+    $files = withFeedsLock($username, static function () use ($username): array {
+        $files = [];
+        foreach (feedSlugs($username) as $slug) {
+            $xml = @file_get_contents(feedPath($username, $slug));
+            if (is_string($xml)) {
+                $files[$slug . '.xml'] = $xml;
+            }
+        }
+
+        return $files;
+    });
+    if (!is_array($files)) {
+        return ['path' => null, 'error' => 'Your feeds could not be read. Please try again.'];
+    }
+    if ($files === []) {
+        return ['path' => null, 'error' => 'You have no feeds to back up yet.'];
+    }
+
+    $path = tempnam(sys_get_temp_dir(), 'feeds-backup-');
+    $zip = new ZipArchive();
+    if ($path === false || $zip->open($path, ZipArchive::OVERWRITE) !== true) {
+        if (is_string($path)) {
+            @unlink($path);
+        }
+        return ['path' => null, 'error' => 'The backup could not be created. Please try again.'];
+    }
+    $folder = strtolower($username) . '-feeds/';
+    foreach ($files as $name => $xml) {
+        $zip->addFromString($folder . $name, $xml);
+    }
+    if (!$zip->close()) {
+        @unlink($path);
+        return ['path' => null, 'error' => 'The backup could not be created. Please try again.'];
+    }
+
+    return ['path' => $path, 'error' => null];
+}
+
 /** Adds an item dated $published (a Unix timestamp; now when null) and returns its id. */
 function createItem(string $username, string $slug, string $title, string $link, string $descriptionHtml, ?int $published = null): ?string
 {

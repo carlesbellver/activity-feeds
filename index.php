@@ -636,6 +636,24 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
             }
         }
 
+        if ($action === 'download_backup' && isset($_SESSION['username'])) {
+            $view = 'settings';
+            $username = (string) $_SESSION['username'];
+            $backup = createFeedsBackup($username);
+            if ($backup['path'] !== null) {
+                recordEvent('backup_downloaded', $username);
+                // Usernames are limited to letters, numbers, - and _, so the name needs no quoting.
+                $filename = 'activity-feeds-' . strtolower($username) . '-' . gmdate('Y-m-d') . '.zip';
+                header('Content-Type: application/zip');
+                header('Content-Disposition: attachment; filename="' . $filename . '"');
+                header('Content-Length: ' . (string) filesize($backup['path']));
+                readfile($backup['path']);
+                @unlink($backup['path']);
+                exit;
+            }
+            $fieldErrors['backup'] = (string) $backup['error'];
+        }
+
         if (in_array($action, MASTODON_ACTIONS, true) && isset($_SESSION['username'])) {
             $view = 'settings';
             $username = (string) $_SESSION['username'];
@@ -674,7 +692,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
         $password = (string) ($_POST['password'] ?? '');
 
         if ($action === 'change_password' || $action === 'delete_account' || in_array($action, FEED_ACTIONS, true)
-            || in_array($action, MASTODON_ACTIONS, true)) {
+            || in_array($action, MASTODON_ACTIONS, true) || $action === 'download_backup') {
             // Signed-in actions were handled above. Ignore unauthenticated attempts.
         } elseif ($action === 'signup' && SIGNUP_ENABLED) {
             $view = 'signup';
@@ -964,6 +982,19 @@ $wideCard = in_array($view, ['home', 'feed', 'item-edit'], true);
                             <button class="button" type="submit">Connect Mastodon<span aria-hidden="true">→</span></button>
                         </form>
                     <?php endif; ?>
+                </section>
+
+                <section class="settings-section" aria-labelledby="backup-heading">
+                    <h3 id="backup-heading">Backup</h3>
+                    <?php if (isset($fieldErrors['backup'])): ?>
+                        <div class="notice notice-error" role="alert"><?= escape($fieldErrors['backup']) ?></div>
+                    <?php endif; ?>
+                    <p>Download all your feeds as a ZIP file, with one RSS file per feed. API keys and your Mastodon token are not included.</p>
+                    <form method="post" action="index.php?view=settings">
+                        <input type="hidden" name="csrf_token" value="<?= escape(csrfToken()) ?>">
+                        <input type="hidden" name="action" value="download_backup">
+                        <button class="button button-secondary" type="submit">Download backup</button>
+                    </form>
                 </section>
 
                 <section class="account-deletion" aria-labelledby="delete-account-heading">

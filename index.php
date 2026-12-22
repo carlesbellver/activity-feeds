@@ -942,6 +942,13 @@ $wideCard = in_array($view, ['home', 'feed', 'item-edit'], true);
                     <button class="button" type="submit">Change password<span aria-hidden="true">→</span></button>
                 </form>
 
+                <?php $blogUrl = appUrl('@' . strtolower((string) $_SESSION['username'])); ?>
+                <section class="settings-section" aria-labelledby="blog-heading">
+                    <h3 id="blog-heading">Your blog page</h3>
+                    <p>All the items from all your feeds, newest first, on one public page. It lists every feed, including ones whose address you haven’t shared.</p>
+                    <p><a href="<?= escape($blogUrl) ?>"><?= escape($blogUrl) ?></a></p>
+                </section>
+
                 <?php $mastodonConnection = readMastodonConnection((string) $_SESSION['username']); ?>
                 <section class="settings-section" aria-labelledby="mastodon-heading">
                     <h3 id="mastodon-heading">Mastodon</h3>

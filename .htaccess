@@ -19,6 +19,9 @@ DirectoryIndex index.php
     # Some PHP setups (CGI/FastCGI) drop the Authorization header; pass it to api.php.
     RewriteRule .* - [E=HTTP_AUTHORIZATION:%{HTTP:Authorization}]
     RewriteRule ^logs(?:/|$) - [F,L,NC]
+    # Each user's one-page blog: /@alice (or /@alice/) shows blog.php?user=alice.
+    # Usernames can't contain "@", so this never shadows a user's folder.
+    RewriteRule ^@([A-Za-z0-9_-]{1,32})/?$ blog.php?user=$1 [L]
 </IfModule>
 
 <IfModule mod_headers.c>

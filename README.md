@@ -6,31 +6,36 @@ installation, and deployment instructions.
 
 ## Changes in this fork
 
-1. **Optional item titles.** As RSS 2.0 allows, an item needs a title or a description, not
-   both. Untitled items show a description excerpt in the item list and on the edit page.
-2. **Markdown in item descriptions.** Bold, italics, links, flat ordered and unordered lists,
+1. **Markdown in item descriptions.** Bold, italics, links, flat ordered and unordered lists,
    and one-paragraph `>` quotes are converted to HTML, from the web form and the API. Simple
    HTML still works, and the edit form shows Markdown.
-3. **Mastodon cross-posting.** In Settings, users can connect their Mastodon account with a
+2. **Optional item titles.** As RSS 2.0 allows, an item needs a title or a description, not
+   both. Untitled items show a description excerpt in the item list and on the edit page.
+3. **Item date.** The add-item form has an optional date and time, in the device's time
+   zone; empty means now. Items stay in newest-first order by date.
+4. **Preview before saving.** The add-item and edit-item forms have a Preview button that
+   shows the item as it will be stored and, for new items, the exact Mastodon and Bluesky
+   posts.
+5. **Mastodon cross-posting.** In Settings, users can connect their Mastodon account with a
    server address and an access token (`write:statuses` and `profile` scopes). Each new item
    is then posted as its description in plain text plus its link. The title is posted only
    when there is no link, since the link's preview card already shows the page title. Long
    descriptions are shortened to fit, and edits and deletions are not sent. The add-item
    form has a "Post to Mastodon" checkbox, and the API accepts `mastodon=false` to skip
    posting. Posting needs PHP's curl extension.
-4. **RSS icon.** The favicon and header logo are now a feed icon.
-5. **Bookmarklet.** Each feed's settings page has a bookmarklet that opens the feed's
-   "Add an item" form prefilled with the current page's title, address, and selected text
-   as a quote.
-6. **Preview before saving.** The add-item and edit-item forms have a Preview button that
-   shows the item as it will be stored and, for new items, the exact Mastodon post.
-7. **Item date.** The add-item form has an optional date and time, in the device's time
-   zone; empty means now. Items stay in newest-first order by date.
-8. **Backup.** Settings has a button to download all of the user's feeds as a ZIP of their
-   RSS files (no API keys or tokens). Any feed's API key can download the same ZIP by
-   posting `action=backup` to `api.php`. It needs PHP's zip extension.
-9. **Bluesky cross-posting.** Like Mastodon: in Settings, users connect with their handle and
+6. **Bluesky cross-posting.** Like Mastodon: in Settings, users connect with their handle and
    an app password, and new items can be posted with a "Post to Bluesky" checkbox (or skipped
    in the API with `bluesky=false`). Posts are fitted to Bluesky's 300 characters and links in
    them are clickable. When an item has a link, it is shown as a preview card titled with the
    item's title; the linked page is not fetched, so the card has no image.
+7. **Public blog page.** Each user has a public page at `/@username` (Settings links to it)
+   that shows all items from all their feeds, newest first, like a one-page blog. It lists every
+   feed, including ones whose address hasn't been shared. The page is cached and rebuilt when a
+   feed changes.
+8. **Bookmarklet.** Each feed's settings page has a bookmarklet that opens the feed's
+   "Add an item" form prefilled with the current page's title, address, and selected text
+   as a quote.
+9. **Backup.** Settings has a button to download all of the user's feeds as a ZIP of their
+   RSS files (no API keys or tokens). Any feed's API key can download the same ZIP by
+   posting `action=backup` to `api.php`. It needs PHP's zip extension.
+10. **RSS icon.** The favicon and header logo are now a feed icon.

@@ -29,3 +29,8 @@ installation, and deployment instructions.
 8. **Backup.** Settings has a button to download all of the user's feeds as a ZIP of their
    RSS files (no API keys or tokens). Any feed's API key can download the same ZIP by
    posting `action=backup` to `api.php`. It needs PHP's zip extension.
+9. **Bluesky cross-posting.** Like Mastodon: in Settings, users connect with their handle and
+   an app password, and new items can be posted with a "Post to Bluesky" checkbox (or skipped
+   in the API with `bluesky=false`). Posts are fitted to Bluesky's 300 characters and links in
+   them are clickable. When an item has a link, it is shown as a preview card titled with the
+   item's title; the linked page is not fetched, so the card has no image.

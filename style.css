@@ -242,9 +242,12 @@ a.button { text-decoration: none; }
 .item-preview-description blockquote { margin: .75rem 0; padding-left: .9rem; border-left: 3px solid var(--line); color: var(--muted); }
 .item-preview-mastodon { margin: 1rem 0 .35rem; padding: 1rem 1.1rem; background: var(--white); border: 1px solid var(--line); border-radius: .4rem;
     font: inherit; line-height: 1.5; white-space: pre-wrap; overflow-wrap: anywhere; }
-.item-preview-mastodon + small { display: block; }
+.item-preview-mastodon + small, .item-preview-card + small { display: block; }
+.item-preview-card { display: grid; gap: .15rem; margin: 0 0 .35rem; padding: .75rem 1.1rem; background: var(--white);
+    border: 1px solid var(--line); border-radius: .4rem; overflow-wrap: anywhere; }
+.item-preview-mastodon + .item-preview-card { margin-top: -.1rem; }
 .item-preview h4 + .item-preview-mastodon { margin-top: 0; }
-.item-preview-body + h4 { margin-top: 1.25rem; }
+.item-preview-body + h4, .item-preview small + h4 { margin-top: 1.25rem; }
 .item-form h3, .list-heading { margin: 0 0 1.1rem; font-size: 1.4rem; font-weight: 500; }
 .list-heading { margin-bottom: .75rem; }
 

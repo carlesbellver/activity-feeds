@@ -2,7 +2,7 @@
 declare(strict_types=1);
 
 /**
- * Shows how a feed item would be posted to Mastodon, without posting anything.
+ * Shows how a feed item would be posted to Mastodon and Bluesky, without posting anything.
  *
  * Usage:
  *   php85 mastodon-preview.php [--title=TEXT] [--link=URL] [--description=TEXT] [--max=500] [--url-length=23]
@@ -23,6 +23,7 @@ if (PHP_SAPI !== 'cli') {
 require __DIR__ . '/accounts.php';
 require __DIR__ . '/feeds.php';
 require __DIR__ . '/mastodon.php';
+require __DIR__ . '/bluesky.php';
 
 $options = getopt('', ['title:', 'link:', 'description:', 'max:', 'url-length:', 'help']);
 if ($options === false || isset($options['help']) || !array_intersect_key($options, array_flip(['title', 'link', 'description']))) {
@@ -55,3 +56,13 @@ echo "Stored description HTML:\n", $descriptionHtml === '' ? '(none)' : $descrip
 echo "Mastodon post:\n", str_repeat('-', 40), "\n", $status, "\n", str_repeat('-', 40), "\n";
 printf("%d of %d characters (links count as %d)%s\n", $length, $maxCharacters, $urlLength,
     $length > $maxCharacters ? ' - still too long; the server would reject it' : '');
+
+$bluesky = blueskyPost($title, $descriptionHtml, $link);
+echo "\nBluesky post:\n", str_repeat('-', 40), "\n", $bluesky['text'], "\n", str_repeat('-', 40), "\n";
+if (isset($bluesky['embed'])) {
+    printf("Preview card: %s <%s>\n", $bluesky['embed']['external']['title'], $bluesky['embed']['external']['uri']);
+}
+foreach ($bluesky['facets'] ?? [] as $facet) {
+    printf("Clickable link (bytes %d-%d): %s\n", $facet['index']['byteStart'], $facet['index']['byteEnd'], $facet['features'][0]['uri']);
+}
+printf("%d of %d characters, %d of %d bytes\n", blueskyLength($bluesky['text']), BLUESKY_MAX_GRAPHEMES, strlen($bluesky['text']), BLUESKY_MAX_BYTES);

@@ -5,6 +5,7 @@ require_once __DIR__ . '/config.php';
 require_once __DIR__ . '/accounts.php';
 require_once __DIR__ . '/feeds.php';
 require_once __DIR__ . '/mastodon.php';
+require_once __DIR__ . '/bluesky.php';
 
 if (PHP_VERSION_ID < 80500) {
     http_response_code(500);
@@ -654,6 +655,31 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
             $fieldErrors['backup'] = (string) $backup['error'];
         }
 
+        if (in_array($action, BLUESKY_ACTIONS, true) && isset($_SESSION['username'])) {
+            $view = 'settings';
+            $username = (string) $_SESSION['username'];
+            if ($action === 'connect_bluesky') {
+                $fieldErrors = connectBluesky($username, postString('bluesky_identifier'), trim(postString('bluesky_password')), postString('bluesky_server'));
+                $connection = $fieldErrors === [] ? readBlueskyConnection($username) : null;
+                if ($connection !== null) {
+                    recordEvent('bluesky_connected', $username);
+                    flash('success', 'Bluesky connected. New feed items will be posted to @' . $connection['handle'] . '.');
+                    redirect('settings');
+                }
+                if ($fieldErrors === []) {
+                    $fieldErrors['bluesky'] = 'The Bluesky connection could not be saved. Please try again.';
+                }
+                $formValues['bluesky_identifier'] = postString('bluesky_identifier');
+                $formValues['bluesky_server'] = postString('bluesky_server');
+            } elseif (disconnectBluesky($username)) {
+                recordEvent('bluesky_disconnected', $username);
+                flash('success', 'Bluesky disconnected. New feed items will no longer be posted there.');
+                redirect('settings');
+            } else {
+                $fieldErrors['bluesky'] = 'Bluesky could not be disconnected. Please try again.';
+            }
+        }
+
         if (in_array($action, MASTODON_ACTIONS, true) && isset($_SESSION['username'])) {
             $view = 'settings';
             $username = (string) $_SESSION['username'];
@@ -692,7 +718,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
         $password = (string) ($_POST['password'] ?? '');
 
         if ($action === 'change_password' || $action === 'delete_account' || in_array($action, FEED_ACTIONS, true)
-            || in_array($action, MASTODON_ACTIONS, true) || $action === 'download_backup') {
+            || in_array($action, MASTODON_ACTIONS, true) || in_array($action, BLUESKY_ACTIONS, true) || $action === 'download_backup') {
             // Signed-in actions were handled above. Ignore unauthenticated attempts.
         } elseif ($action === 'signup' && SIGNUP_ENABLED) {
             $view = 'signup';
@@ -970,7 +996,7 @@ $wideCard = in_array($view, ['home', 'feed', 'item-edit'], true);
                             <div class="field">
                                 <label for="mastodon-server">Server</label>
                                 <input id="mastodon-server" name="mastodon_server" type="text" autocomplete="off" autocapitalize="none" spellcheck="false"
-                                       maxlength="<?= MASTODON_SERVER_MAX_BYTES + 9 ?>" value="<?= escape($formValues['mastodon_server'] ?? '') ?>"
+                                       maxlength="<?= CROSSPOST_SERVER_MAX_BYTES + 9 ?>" value="<?= escape($formValues['mastodon_server'] ?? '') ?>"
                                        aria-describedby="mastodon-server-help<?= isset($fieldErrors['mastodon_server']) ? ' mastodon-server-error' : '' ?>"<?= isset($fieldErrors['mastodon_server']) ? ' aria-invalid="true"' : '' ?>>
                                 <small id="mastodon-server-help">Such as mastodon.social</small>
                                 <?php if (isset($fieldErrors['mastodon_server'])): ?>
@@ -987,6 +1013,49 @@ $wideCard = in_array($view, ['home', 'feed', 'item-edit'], true);
                                 <?php endif; ?>
                             </div>
                             <button class="button" type="submit">Connect Mastodon<span aria-hidden="true">→</span></button>
+                        </form>
+                    <?php endif; ?>
+                </section>
+
+                <?php $blueskyConnection = readBlueskyConnection((string) $_SESSION['username']); ?>
+                <section class="settings-section" aria-labelledby="bluesky-heading">
+                    <h3 id="bluesky-heading">Bluesky</h3>
+                    <?php if (isset($fieldErrors['bluesky'])): ?>
+                        <div class="notice notice-error" role="alert"><?= escape($fieldErrors['bluesky']) ?></div>
+                    <?php endif; ?>
+                    <?php if ($blueskyConnection !== null): ?>
+                        <p>New items in any of your feeds can be posted to <strong>@<?= escape($blueskyConnection['handle']) ?></strong>. Edited or deleted items are not changed on Bluesky.</p>
+                        <form method="post" action="index.php?view=settings">
+                            <input type="hidden" name="csrf_token" value="<?= escape(csrfToken()) ?>">
+                            <input type="hidden" name="action" value="disconnect_bluesky">
+                            <button class="button button-secondary" type="submit">Disconnect Bluesky</button>
+                        </form>
+                    <?php else: ?>
+                        <p>Post each new item in your feeds to your Bluesky account. Use an app password, not your account password: in Bluesky, go to Settings → Privacy and security → App passwords and add one.</p>
+                        <form method="post" action="index.php?view=settings" class="auth-form" novalidate>
+                            <input type="hidden" name="csrf_token" value="<?= escape(csrfToken()) ?>">
+                            <input type="hidden" name="action" value="connect_bluesky">
+                            <?php
+                            $blueskyFields = [
+                                ['bluesky-identifier', 'bluesky_identifier', 'Handle', 'text', 'Such as alice.bsky.social'],
+                                ['bluesky-password', 'bluesky_password', 'App password', 'password', 'Such as abcd-efgh-ijkl-mnop'],
+                                ['bluesky-server', 'bluesky_server', 'Server', 'text', 'Optional. Leave empty for bsky.social; fill in only if your account is on another server.'],
+                            ];
+                            ?>
+                            <?php foreach ($blueskyFields as [$fieldId, $fieldName, $fieldLabel, $fieldType, $fieldHelp]): ?>
+                                <?php $fieldError = $fieldErrors[$fieldName] ?? null; ?>
+                                <div class="field">
+                                    <label for="<?= $fieldId ?>"><?= escape($fieldLabel) ?></label>
+                                    <input id="<?= $fieldId ?>" name="<?= $fieldName ?>" type="<?= $fieldType ?>" autocomplete="off" autocapitalize="none" spellcheck="false"
+                                           maxlength="<?= BLUESKY_FIELD_MAX_BYTES ?>"<?= $fieldType === 'text' ? ' value="' . escape($formValues[$fieldName] ?? '') . '"' : '' ?>
+                                           aria-describedby="<?= $fieldId ?>-help<?= $fieldError !== null ? ' ' . $fieldId . '-error' : '' ?>"<?= $fieldError !== null ? ' aria-invalid="true"' : '' ?>>
+                                    <small id="<?= $fieldId ?>-help"><?= escape($fieldHelp) ?></small>
+                                    <?php if ($fieldError !== null): ?>
+                                        <small class="field-error" id="<?= $fieldId ?>-error"><?= escape($fieldError) ?></small>
+                                    <?php endif; ?>
+                                </div>
+                            <?php endforeach; ?>
+                            <button class="button" type="submit">Connect Bluesky<span aria-hidden="true">→</span></button>
                         </form>
                     <?php endif; ?>
                 </section>

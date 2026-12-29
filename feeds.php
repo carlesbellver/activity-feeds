@@ -7,8 +7,8 @@ declare(strict_types=1);
  * Each feed is one RSS 2.0 XML file at <user>/<slug>.xml, served directly by
  * Apache (so it handles ETag, Last-Modified, and 304 responses itself). The slug
  * only ever contains [a-z0-9_-], so user text cannot escape the user directory.
- * Requires accounts.php (escape, userDirectory, recordEvent), mastodon.php (postItemToMastodon,
- * MASTODON_FILE), plus the helpers and constants
+ * Requires accounts.php (escape, userDirectory, recordEvent), mastodon.php and bluesky.php
+ * (posting new items, MASTODON_FILE, BLUESKY_FILE), plus the helpers and constants
  * defined in index.php (flash, redirect, USER_ACCESS_FILE_DENY_ALL) for the web-only functions.
  */
 
@@ -291,9 +291,9 @@ function lockDownUserDirectory(string $username): bool
         return false;
     }
     // Take the item API offline too: without its key file a deleted account can no longer post.
-    // The Mastodon access token goes as well.
+    // The Mastodon access token and Bluesky app password go as well.
     foreach (@scandir($directory) ?: [] as $entry) {
-        if (str_starts_with($entry, API_KEY_FILE_PREFIX) || $entry === MASTODON_FILE) {
+        if (str_starts_with($entry, API_KEY_FILE_PREFIX) || $entry === MASTODON_FILE || $entry === BLUESKY_FILE) {
             @unlink($directory . DIRECTORY_SEPARATOR . $entry);
         }
     }
@@ -1284,9 +1284,9 @@ function itemExcerpt(string $storedHtml, int $maxCharacters = 160): string
 /**
  * @param array<string, string> $errors
  * @param array<string, string> $values
- * @param array{title: string, link: string, html: string, mastodon: ?string, mastodonLength: int, mastodonMax: int}|null $preview
+ * @param array<string, mixed>|null $preview see itemPreview()
  * @return array{view: string, errors: array<string, string>, values: array<string, string>, slug: string, itemId: string,
- *     preview: array{title: string, link: string, html: string, mastodon: ?string, mastodonLength: int, mastodonMax: int}|null}
+ *     preview: array<string, mixed>|null}
  */
 function feedActionResult(string $view, array $errors, array $values, string $slug, string $itemId, ?array $preview = null): array
 {
@@ -1295,16 +1295,28 @@ function feedActionResult(string $view, array $errors, array $values, string $sl
 
 /**
  * What a valid item would look like, for the Preview button: its stored description HTML and,
- * when it will be posted to Mastodon (a new item, Mastodon connected, and the checkbox ticked),
- * the exact post text.
+ * for each service it will be posted to (a new item, the service connected, and its checkbox
+ * ticked), the exact post.
  *
- * @return array{title: string, link: string, html: string, mastodon: ?string, mastodonLength: int, mastodonMax: int}
+ * @return array{title: string, link: string, html: string, mastodon: ?string, mastodonLength: int, mastodonMax: int,
+ *     bluesky: ?array{text: string, length: int, cardTitle: string, cardUri: string}}
  */
-function itemPreview(string $username, string $title, string $link, string $descriptionHtml, bool $toMastodon): array
+function itemPreview(string $username, string $title, string $link, string $descriptionHtml, bool $toMastodon, bool $toBluesky): array
 {
     $connection = $toMastodon ? readMastodonConnection($username) : null;
     $post = $connection === null ? null
         : mastodonStatusText($title, $descriptionHtml, $link, $connection['maxCharacters'], $connection['urlLength']);
+
+    $bluesky = null;
+    if ($toBluesky && readBlueskyConnection($username) !== null) {
+        $blueskyPost = blueskyPost($title, $descriptionHtml, $link);
+        $bluesky = [
+            'text' => $blueskyPost['text'],
+            'length' => blueskyLength($blueskyPost['text']),
+            'cardTitle' => $blueskyPost['embed']['external']['title'] ?? '',
+            'cardUri' => $blueskyPost['embed']['external']['uri'] ?? '',
+        ];
+    }
 
     return [
         'title' => $title,
@@ -1313,6 +1325,7 @@ function itemPreview(string $username, string $title, string $link, string $desc
         'mastodon' => $post,
         'mastodonLength' => $post === null ? 0 : mastodonLength($post, $connection['urlLength']),
         'mastodonMax' => $connection['maxCharacters'] ?? 0,
+        'bluesky' => $bluesky,
     ];
 }
 
@@ -1335,6 +1348,8 @@ function handleFeedAction(string $action, string $username): array
     // The add-item form's "Post to Mastodon" checkbox (shown only when Mastodon is connected).
     $postToMastodon = postString('post_to_mastodon') === '1';
     $values['post_to_mastodon'] = $postToMastodon ? '1' : '0';
+    $postToBluesky = postString('post_to_bluesky') === '1';
+    $values['post_to_bluesky'] = $postToBluesky ? '1' : '0';
     $values['published'] = trim(postString('published'));
 
     if ($action === 'create_feed') {
@@ -1425,19 +1440,31 @@ function handleFeedAction(string $action, string $username): array
             $errors['published'] = $dateError;
         }
         if ($errors === [] && $previewing) {
-            return feedActionResult('feed', [], $values, $slug, '', itemPreview($username, $title, $link, $descriptionHtml, $postToMastodon));
+            return feedActionResult('feed', [], $values, $slug, '', itemPreview($username, $title, $link, $descriptionHtml, $postToMastodon, $postToBluesky));
         }
         if ($errors === []) {
             $newItemId = createItem($username, $slug, $title, $link, $descriptionHtml, $published);
             if ($newItemId !== null) {
                 recordEvent('item_created', $username);
-                $mastodon = $postToMastodon ? postItemToMastodon($username, $newItemId, $title, $link, $descriptionHtml) : null;
-                if ($mastodon === null) {
-                    flash('success', 'Item added.');
-                } elseif ($mastodon['posted']) {
-                    flash('success', 'Item added and posted to Mastodon.');
+                // Each result is null when that service isn't connected or its box was unticked.
+                $results = [
+                    'Mastodon' => $postToMastodon ? postItemToMastodon($username, $newItemId, $title, $link, $descriptionHtml) : null,
+                    'Bluesky' => $postToBluesky ? postItemToBluesky($username, $title, $link, $descriptionHtml) : null,
+                ];
+                $posted = [];
+                $failures = [];
+                foreach ($results as $service => $result) {
+                    if ($result !== null && $result['posted']) {
+                        $posted[] = $service;
+                    } elseif ($result !== null) {
+                        $failures[] = $service . ': ' . $result['error'];
+                    }
+                }
+                $message = 'Item added' . ($posted === [] ? '' : ' and posted to ' . implode(' and ', $posted));
+                if ($failures === []) {
+                    flash('success', $message . '.');
                 } else {
-                    flash('error', 'Item added, but it could not be posted to Mastodon. ' . $mastodon['error']);
+                    flash('error', $message . ', but posting failed. ' . implode(' ', $failures));
                 }
                 redirect('feed', ['feed' => $slug]);
             }
@@ -1463,7 +1490,7 @@ function handleFeedAction(string $action, string $username): array
     if ($action === 'update_item') {
         ['errors' => $errors, 'html' => $descriptionHtml] = prepareItem($title, $link, $description);
         if ($errors === [] && $previewing) {
-            return feedActionResult('item-edit', [], $values, $slug, $itemId, itemPreview($username, $title, $link, $descriptionHtml, false));
+            return feedActionResult('item-edit', [], $values, $slug, $itemId, itemPreview($username, $title, $link, $descriptionHtml, false, false));
         }
         if ($errors === []) {
             if (updateItem($username, $slug, $itemId, $title, $link, $descriptionHtml)) {

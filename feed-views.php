@@ -54,7 +54,7 @@ if (!function_exists('renderItemPreview')) {
      * Shows an item as it would be saved. The description is the sanitized HTML that goes
      * into the feed (only whitelisted tags and checked links), so it is output as is.
      *
-     * @param array{title: string, link: string, html: string, mastodon: ?string, mastodonLength: int, mastodonMax: int}|null $preview
+     * @param array<string, mixed>|null $preview see itemPreview() in feeds.php
      */
     function renderItemPreview(?array $preview): void
     {
@@ -79,6 +79,19 @@ if (!function_exists('renderItemPreview')) {
                 <h4>Mastodon post</h4>
                 <pre class="item-preview-mastodon"><?= escape($preview['mastodon']) ?></pre>
                 <small><?= $preview['mastodonLength'] ?> of <?= $preview['mastodonMax'] ?> characters (links count as a fixed length)</small>
+            <?php endif; ?>
+            <?php if ($preview['bluesky'] !== null): ?>
+                <h4>Bluesky post</h4>
+                <?php if ($preview['bluesky']['text'] !== ''): ?>
+                    <pre class="item-preview-mastodon"><?= escape($preview['bluesky']['text']) ?></pre>
+                <?php endif; ?>
+                <?php if ($preview['bluesky']['cardUri'] !== ''): ?>
+                    <div class="item-preview-card">
+                        <strong><?= escape($preview['bluesky']['cardTitle']) ?></strong>
+                        <small><?= escape((string) parse_url($preview['bluesky']['cardUri'], PHP_URL_HOST)) ?></small>
+                    </div>
+                <?php endif; ?>
+                <small><?= $preview['bluesky']['length'] ?> of <?= BLUESKY_MAX_GRAPHEMES ?> characters<?= $preview['bluesky']['cardUri'] !== '' ? '; the link goes in a preview card' : '' ?></small>
             <?php endif; ?>
         </section>
         <?php
@@ -223,7 +236,7 @@ $itemHelp = 'Optional. Markdown allowed: **bold**, *italics*, [links](https://ex
             </div>
             <p>Example (<code>link</code> and <code>description</code> are optional; <code>description</code> may use Markdown):</p>
             <pre class="code-example"><?= escape("curl -X POST " . apiUrl() . " \\\n  -d key=" . $apiToken . " \\\n  -d title=\"Finished reading Dune\" \\\n  -d link=https://example.com/dune \\\n  -d description=\"Loved it.\"") ?></pre>
-            <p>You can also send <code>Authorization: Bearer &lt;key&gt;</code> and a JSON body. Add <code>mastodon=false</code> to add an item without posting it to Mastodon. To download a backup ZIP of all your feeds, send <code>action=backup</code> instead of an item. Changing this feed's slug changes the key's prefix, so update your scripts if you rename it.</p>
+            <p>You can also send <code>Authorization: Bearer &lt;key&gt;</code> and a JSON body. Add <code>mastodon=false</code> or <code>bluesky=false</code> to add an item without posting it there. To download a backup ZIP of all your feeds, send <code>action=backup</code> instead of an item. Changing this feed's slug changes the key's prefix, so update your scripts if you rename it.</p>
             <div class="row-actions">
                 <form method="post" action="<?= escape(feedPageUrl('feed-edit', $feed['slug'])) ?>"
                       data-confirm="Generate a new key? The current key will stop working immediately.">
@@ -295,6 +308,13 @@ $itemHelp = 'Optional. Markdown allowed: **bold**, *italics*, [links](https://ex
                 <label class="checkbox-field">
                     <input type="checkbox" name="post_to_mastodon" value="1"<?= ($formValues['post_to_mastodon'] ?? '1') === '1' ? ' checked' : '' ?>>
                     <span>Post to Mastodon as <?= escape($mastodonConnection['account']) ?></span>
+                </label>
+            <?php endif; ?>
+            <?php $blueskyConnection = readBlueskyConnection((string) $_SESSION['username']); ?>
+            <?php if ($blueskyConnection !== null): ?>
+                <label class="checkbox-field">
+                    <input type="checkbox" name="post_to_bluesky" value="1"<?= ($formValues['post_to_bluesky'] ?? '1') === '1' ? ' checked' : '' ?>>
+                    <span>Post to Bluesky as @<?= escape($blueskyConnection['handle']) ?></span>
                 </label>
             <?php endif; ?>
             <div class="form-actions">

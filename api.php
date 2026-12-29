@@ -8,7 +8,8 @@ declare(strict_types=1);
  * (never in the query string, which web servers log). The body is form-encoded or JSON
  * with title, link, and description (title or description is required). There is no session or cookie here.
  * If the feed's owner has connected Mastodon, the new item is also posted there, unless the
- * body has mastodon=false (JSON false, or "false", "0", "no", or "off").
+ * body has mastodon=false (JSON false, or "false", "0", "no", or "off"). Bluesky works the same
+ * way, with bluesky=false.
  *
  * With action=backup instead, the response is a ZIP of all the key owner's feeds, the same
  * download as the Backup button in Settings.
@@ -18,6 +19,7 @@ require_once __DIR__ . '/config.php';
 require_once __DIR__ . '/accounts.php';
 require_once __DIR__ . '/feeds.php';
 require_once __DIR__ . '/mastodon.php';
+require_once __DIR__ . '/bluesky.php';
 
 const API_MAX_BODY_BYTES = 65536;
 
@@ -133,17 +135,40 @@ $response = [
     'feed' => $target['slug'],
     'url' => publicFeedUrl($target['username'], $target['slug']),
 ];
-// Only present when the user has connected Mastodon; a failed post does not undo the item.
-$mastodonField = $input['mastodon'] ?? true;
-$skipMastodon = $mastodonField === false || $mastodonField === 0
-    || (is_string($mastodonField) && in_array(strtolower(trim($mastodonField)), ['false', '0', 'no', 'off'], true));
-$mastodon = $skipMastodon ? null : postItemToMastodon($target['username'], $itemId, $title, $link, $descriptionHtml);
-if ($skipMastodon && readMastodonConnection($target['username']) !== null) {
-    $response['mastodon'] = 'skipped';
-} elseif ($mastodon !== null) {
-    $response['mastodon'] = $mastodon['posted'] ? 'posted' : 'failed';
-    if (!$mastodon['posted']) {
-        $response['mastodon_error'] = $mastodon['error'];
+/** Whether a body field asks to skip something: JSON false, or "false", "0", "no", or "off". */
+function apiFieldIsFalse(array $input, string $name): bool
+{
+    $value = $input[$name] ?? true;
+
+    return $value === false || $value === 0
+        || (is_string($value) && in_array(strtolower(trim($value)), ['false', '0', 'no', 'off'], true));
+}
+
+// "mastodon" and "bluesky" are only present for services the user has connected: "posted",
+// "failed" (with "<service>_error"), or "skipped". A failed post does not undo the item.
+$services = [
+    'mastodon' => [
+        static fn (): ?array => postItemToMastodon($target['username'], $itemId, $title, $link, $descriptionHtml),
+        static fn (): bool => readMastodonConnection($target['username']) !== null,
+    ],
+    'bluesky' => [
+        static fn (): ?array => postItemToBluesky($target['username'], $title, $link, $descriptionHtml),
+        static fn (): bool => readBlueskyConnection($target['username']) !== null,
+    ],
+];
+foreach ($services as $service => [$post, $isConnected]) {
+    if (apiFieldIsFalse($input, $service)) {
+        if ($isConnected()) {
+            $response[$service] = 'skipped';
+        }
+        continue;
+    }
+    $result = $post();
+    if ($result !== null) {
+        $response[$service] = $result['posted'] ? 'posted' : 'failed';
+        if (!$result['posted']) {
+            $response[$service . '_error'] = $result['error'];
+        }
     }
 }
 apiRespond(201, $response);

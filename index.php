@@ -51,21 +51,21 @@ const ALTCHA_MAX_COUNTER = 1500;
 const DUMMY_PASSWORD_HASH = '$2y$12$4Umg0rCJwMswRw/l.SwHvuQV01coP0eWmGzd61QH2RvAOMANUBGC.';
 // Applied when an account is deleted: Apache serves nothing from the user's directory.
 const USER_ACCESS_FILE_DENY_ALL = "<IfModule mod_authz_core.c>\nRequire all denied\n</IfModule>\n<IfModule !mod_authz_core.c>\nOrder allow,deny\nDeny from all\n</IfModule>\n";
-// The normal state: only <slug>.xml feed files are served; every other file (and any
-// directory listing) is denied. Dotfiles are also denied by the root .htaccess.
+// The normal state: only <slug>.xml feeds and their <slug>.archive.xml archives are served;
+// every other file (and any directory listing) is denied. Dotfiles are also denied by the root .htaccess.
 const USER_ACCESS_FILE_PUBLIC_FEEDS = <<<'HTACCESS'
 Options -Indexes
 
 <IfModule mod_authz_core.c>
     Require all denied
-    <FilesMatch "^[a-z0-9_-]+\.xml$">
+    <FilesMatch "^[a-z0-9_-]+(?:\.archive)?\.xml$">
         Require all granted
     </FilesMatch>
 </IfModule>
 <IfModule !mod_authz_core.c>
     Order allow,deny
     Deny from all
-    <FilesMatch "^[a-z0-9_-]+\.xml$">
+    <FilesMatch "^[a-z0-9_-]+(?:\.archive)?\.xml$">
         Order allow,deny
         Allow from all
     </FilesMatch>
@@ -531,6 +531,17 @@ if ($requestedView === 'settings' && isset($_SESSION['username'])) {
     $view = 'signup';
 } elseif ($requestedView === 'login' && !isset($_SESSION['username'])) {
     $view = 'login';
+}
+
+// Folders created before feed archives existed only serve <slug>.xml; let them serve
+// <slug>.archive.xml too. A deleted account's .htaccess has no such rule, so it is left alone.
+if (isset($_SESSION['username'])) {
+    $accessFile = userDirectory((string) $_SESSION['username']) . DIRECTORY_SEPARATOR . '.htaccess';
+    $access = @file_get_contents($accessFile);
+    $oldRule = '<FilesMatch "^[a-z0-9_-]+\.xml$">';
+    if (is_string($access) && str_contains($access, $oldRule)) {
+        writeFileAtomically($accessFile, str_replace($oldRule, '<FilesMatch "^[a-z0-9_-]+(?:\.archive)?\.xml$">', $access), 0644);
+    }
 }
 
 // The bookmarklet opens a feed page with title, link, and description in the query string

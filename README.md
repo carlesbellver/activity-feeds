@@ -35,7 +35,11 @@ installation, and deployment instructions.
 8. **Bookmarklet.** Each feed's settings page has a bookmarklet that opens the feed's
    "Add an item" form prefilled with the current page's title, address, and selected text
    as a quote.
-9. **Backup.** Settings has a button to download all of the user's feeds as a ZIP of their
-   RSS files (no API keys or tokens). Any feed's API key can download the same ZIP by
+9. **Full feed archives.** Besides `<slug>.xml`, which keeps the `MAX_ITEMS_PER_FEED` limit
+   for feed readers, each feed has `<slug>.archive.xml` with every item ever added (minus items
+   deleted on purpose). It is public but not linked anywhere. Feeds created before this change
+   start their archive at their next change, from the items they hold at that moment.
+10. **Backup.** Settings has a button to download all of the user's feeds and their full
+   archives as a ZIP (no API keys or passwords). Any feed's API key can download the same ZIP by
    posting `action=backup` to `api.php`. It needs PHP's zip extension.
-10. **RSS icon.** The favicon and header logo are now a feed icon.
+11. **RSS icon.** The favicon and header logo are now a feed icon.

@@ -7,6 +7,8 @@ declare(strict_types=1);
  * Each feed is one RSS 2.0 XML file at <user>/<slug>.xml, served directly by
  * Apache (so it handles ETag, Last-Modified, and 304 responses itself). The slug
  * only ever contains [a-z0-9_-], so user text cannot escape the user directory.
+ * The feed keeps at most maxItemsPerFeed() items, for readers; its full archive,
+ * <user>/<slug>.archive.xml, keeps every item and is updated alongside it.
  * Requires accounts.php (escape, userDirectory, recordEvent), mastodon.php and bluesky.php
  * (posting new items, MASTODON_FILE, BLUESKY_FILE), plus the helpers and constants
  * defined in index.php (flash, redirect, USER_ACCESS_FILE_DENY_ALL) for the web-only functions.
@@ -282,6 +284,58 @@ function saveFeedDocument(string $path, DOMDocument $document): bool
     return is_string($xml) && writeFileAtomically($path, $xml, 0644);
 }
 
+/**
+ * The feed's full archive: the same feed with every item, without the item limit. Slugs
+ * can't contain dots, so this name never clashes with a feed (and feedSlugs() skips it).
+ */
+function archivePath(string $username, string $slug): string
+{
+    return userDirectory($username) . DIRECTORY_SEPARATOR . $slug . '.archive.xml';
+}
+
+/**
+ * Loads the feed's archive. A feed without one (created before archives existed) gets a copy
+ * of the feed as loaded, so pass the feed before changing it; the archive then grows from there.
+ */
+function loadArchiveDocument(string $username, string $slug, DOMDocument $feedDocument): DOMDocument
+{
+    return loadFeedDocument(archivePath($username, $slug)) ?? clone $feedDocument;
+}
+
+/**
+ * Applies $change to the archive's channel, updates its build date, and saves it. Called after
+ * the feed itself is saved; a failed archive write is logged rather than failing the change,
+ * since the feed is what readers use.
+ *
+ * @param callable(DOMDocument, DOMElement): void $change
+ */
+function saveArchiveChange(string $username, string $slug, DOMDocument $archive, callable $change): void
+{
+    $channel = channelOf($archive);
+    if ($channel === null) {
+        return;
+    }
+    $change($archive, $channel);
+    touchFeed($archive, $channel);
+    if (!saveFeedDocument(archivePath($username, $slug), $archive)) {
+        error_log('The archive of feed ' . $slug . ' for ' . $username . ' could not be saved.');
+    }
+}
+
+/** Inserts an item so the channel stays newest first by pubDate: before the first item not newer than it. */
+function insertItemByDate(DOMElement $channel, DOMElement $item, int $published): void
+{
+    $next = null;
+    foreach (itemElements($channel) as $existing) {
+        $existingDate = strtotime(childText($existing, 'pubDate'));
+        if ($existingDate === false || $existingDate <= $published) {
+            $next = $existing;
+            break;
+        }
+    }
+    $channel->insertBefore($item, $next);
+}
+
 /** Stops Apache from serving anything in the user's directory (used when an account is deleted). */
 function lockDownUserDirectory(string $username): bool
 {
@@ -551,7 +605,14 @@ function createFeed(string $username, string $slug, string $title, string $link,
             return 'slug_taken';
         }
 
-        return saveFeedDocument($path, newFeedDocument($title, $link, $description)) ? 'ok' : 'error';
+        $document = newFeedDocument($title, $link, $description);
+        if (!saveFeedDocument($path, $document)) {
+            return 'error';
+        }
+        saveArchiveChange($username, $slug, clone $document, static function (): void {
+        });
+
+        return 'ok';
     });
 
     return is_string($status) ? $status : 'error';
@@ -577,19 +638,27 @@ function updateFeed(string $username, string $slug, string $newSlug, string $tit
             return 'slug_taken';
         }
 
-        setChildText($document, $channel, 'title', $title);
-        setChildText($document, $channel, 'link', $link);
-        setChildText($document, $channel, 'description', $description);
+        $archive = loadArchiveDocument($username, $slug, $document);
+        $setFields = static function (DOMDocument $document, DOMElement $channel) use ($title, $link, $description): void {
+            setChildText($document, $channel, 'title', $title);
+            setChildText($document, $channel, 'link', $link);
+            setChildText($document, $channel, 'description', $description);
+        };
+        $setFields($document, $channel);
         touchFeed($document, $channel);
         if (!saveFeedDocument($path, $document)) {
             return 'error';
         }
+        saveArchiveChange($username, $slug, $archive, $setFields);
 
         if ($newSlug === $slug) {
             return 'ok';
         }
         if (!@rename($path, $newPath)) {
             return 'error';
+        }
+        if (is_file(archivePath($username, $slug))) {
+            @rename(archivePath($username, $slug), archivePath($username, $newSlug));
         }
         // The API token embeds the slug, so the key file follows the feed; the secret is unchanged.
         $keyPath = apiKeyPath($username, $slug);
@@ -611,6 +680,7 @@ function deleteFeed(string $username, string $slug): bool
         if (!is_file($path) || !@unlink($path)) {
             return false;
         }
+        @unlink(archivePath($username, $slug));
         @unlink(apiKeyPath($username, $slug));
 
         return true;
@@ -619,7 +689,8 @@ function deleteFeed(string $username, string $slug): bool
 
 /**
  * Writes a ZIP of the user's feeds to a temporary file, for download. It holds only the
- * <slug>.xml feed files, never API keys, the Mastodon token, or the password hash. Feeds are
+ * <slug>.xml feed files and their <slug>.archive.xml full archives, never API keys, the
+ * Mastodon token, the Bluesky app password, or the password hash. Feeds are
  * read under the feeds lock, so each copy is complete. The caller deletes the file.
  *
  * @return array{path: ?string, error: ?string}
@@ -635,6 +706,10 @@ function createFeedsBackup(string $username): array
             $xml = @file_get_contents(feedPath($username, $slug));
             if (is_string($xml)) {
                 $files[$slug . '.xml'] = $xml;
+            }
+            $archive = @file_get_contents(archivePath($username, $slug));
+            if (is_string($archive)) {
+                $files[$slug . '.archive.xml'] = $archive;
             }
         }
 
@@ -679,27 +754,25 @@ function createItem(string $username, string $slug, string $title, string $link,
             return null;
         }
 
-        $items = itemElements($channel);
+        $archive = loadArchiveDocument($username, $slug, $document);
         $itemId = bin2hex(random_bytes(8));
-        $item = buildItemElement($document, $itemId, $title, $link, $descriptionHtml, gmdate(DATE_RSS, $published));
-        // Newest first: readers sort by pubDate, and humans reading the XML expect it. An item
-        // with an earlier date goes before the first item that is not newer than it.
-        $next = null;
-        foreach ($items as $existing) {
-            $existingDate = strtotime(childText($existing, 'pubDate'));
-            if ($existingDate === false || $existingDate <= $published) {
-                $next = $existing;
-                break;
-            }
-        }
-        $channel->insertBefore($item, $next);
+        $pubDate = gmdate(DATE_RSS, $published);
+        // Newest first: readers sort by pubDate, and humans reading the XML expect it.
+        insertItemByDate($channel, buildItemElement($document, $itemId, $title, $link, $descriptionHtml, $pubDate), $published);
         // Rolling feed: items are stored newest first, so drop from the end once over the cap.
+        // The archive keeps them.
         foreach (array_slice(itemElements($channel), maxItemsPerFeed()) as $evicted) {
             $channel->removeChild($evicted);
         }
         touchFeed($document, $channel);
+        if (!saveFeedDocument($path, $document)) {
+            return null;
+        }
+        saveArchiveChange($username, $slug, $archive, static function (DOMDocument $archive, DOMElement $channel) use ($itemId, $title, $link, $descriptionHtml, $pubDate, $published): void {
+            insertItemByDate($channel, buildItemElement($archive, $itemId, $title, $link, $descriptionHtml, $pubDate), $published);
+        });
 
-        return saveFeedDocument($path, $document) ? $itemId : null;
+        return $itemId;
     });
 
     return is_string($itemId) ? $itemId : null;
@@ -716,19 +789,23 @@ function updateItem(string $username, string $slug, string $itemId, string $titl
             return false;
         }
 
+        $archive = loadArchiveDocument($username, $slug, $document);
         $pubDate = childText($existing, 'pubDate');
-        $replacement = buildItemElement(
-            $document,
-            $itemId,
-            $title,
-            $link,
-            $descriptionHtml,
-            $pubDate === '' ? gmdate(DATE_RSS) : $pubDate
-        );
-        $channel->replaceChild($replacement, $existing);
+        $pubDate = $pubDate === '' ? gmdate(DATE_RSS) : $pubDate;
+        $replace = static function (DOMDocument $document, DOMElement $channel) use ($itemId, $title, $link, $descriptionHtml, $pubDate): void {
+            $existing = findItemElement($channel, $itemId);
+            if ($existing !== null) {
+                $channel->replaceChild(buildItemElement($document, $itemId, $title, $link, $descriptionHtml, $pubDate), $existing);
+            }
+        };
+        $replace($document, $channel);
         touchFeed($document, $channel);
+        if (!saveFeedDocument($path, $document)) {
+            return false;
+        }
+        saveArchiveChange($username, $slug, $archive, $replace);
 
-        return saveFeedDocument($path, $document);
+        return true;
     }) === true;
 }
 
@@ -743,10 +820,21 @@ function deleteItem(string $username, string $slug, string $itemId): bool
             return false;
         }
 
+        $archive = loadArchiveDocument($username, $slug, $document);
         $channel->removeChild($existing);
         touchFeed($document, $channel);
+        if (!saveFeedDocument($path, $document)) {
+            return false;
+        }
+        // Deleted on purpose, so it goes from the archive too.
+        saveArchiveChange($username, $slug, $archive, static function (DOMDocument $archive, DOMElement $channel) use ($itemId): void {
+            $existing = findItemElement($channel, $itemId);
+            if ($existing !== null) {
+                $channel->removeChild($existing);
+            }
+        });
 
-        return saveFeedDocument($path, $document);
+        return true;
     }) === true;
 }
 

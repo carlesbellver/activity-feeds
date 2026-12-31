@@ -149,8 +149,8 @@ function crossPostText(string $title, string $description, string $link, callabl
 
 /**
  * Turns stored description markup into plain text: paragraphs are separated by blank lines,
- * list items become "- " or "1. " lines, quotes are put in quotation marks, and links show
- * their address after their text.
+ * list items become "- " or "1. " lines, quotes are put in quotation marks, and links become
+ * just their text (their address is left out).
  */
 function crossPostPlainText(string $html): string
 {
@@ -205,7 +205,9 @@ function crossPostPlainTextOf(iterable $nodes): string
         } elseif ($name === 'a') {
             $href = $node->getAttribute('href');
             $label = trim(crossPostPlainTextOf($node->childNodes));
-            $text .= $label === '' || $label === $href ? $href : $label . ' (' . $href . ')';
+            // Only the link's text goes into posts; the address is dropped, except for a link
+            // with no text, whose address is all there is.
+            $text .= $label === '' ? $href : $label;
         } else {
             $text .= crossPostPlainTextOf($node->childNodes);
         }

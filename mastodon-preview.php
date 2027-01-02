@@ -63,6 +63,8 @@ if (isset($bluesky['embed'])) {
     printf("Preview card: %s <%s>\n", $bluesky['embed']['external']['title'], $bluesky['embed']['external']['uri']);
 }
 foreach ($bluesky['facets'] ?? [] as $facet) {
-    printf("Clickable link (bytes %d-%d): %s\n", $facet['index']['byteStart'], $facet['index']['byteEnd'], $facet['features'][0]['uri']);
+    $feature = $facet['features'][0];
+    printf("Clickable %s (bytes %d-%d): %s\n", isset($feature['tag']) ? 'hashtag' : 'link',
+        $facet['index']['byteStart'], $facet['index']['byteEnd'], $feature['tag'] ?? $feature['uri']);
 }
 printf("%d of %d characters, %d of %d bytes\n", blueskyLength($bluesky['text']), BLUESKY_MAX_GRAPHEMES, strlen($bluesky['text']), BLUESKY_MAX_BYTES);

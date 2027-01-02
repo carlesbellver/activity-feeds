@@ -213,7 +213,7 @@ function postItemToBluesky(string $username, string $title, string $link, string
  * The post's content. With a link, the text is the description and the link becomes a preview
  * card titled with the item's title; Bluesky doesn't build cards itself, and this one is made
  * without fetching the page. Without a link, the text is the title and description. The text is
- * shortened to fit, and links in it are made clickable with facets.
+ * shortened to fit, and links and hashtags in it are made clickable with facets.
  *
  * @return array{text: string, facets?: list<array<string, mixed>>, embed?: array<string, mixed>}
  */
@@ -224,7 +224,8 @@ function blueskyPost(string $title, string $descriptionHtml, string $link): arra
     $text = $link !== '' ? crossPostText('', $description, '', $fits) : crossPostText($title, $description, '', $fits);
 
     $post = ['text' => $text];
-    $facets = blueskyLinkFacets($text);
+    $facets = array_merge(blueskyLinkFacets($text), blueskyTagFacets($text));
+    usort($facets, static fn (array $a, array $b): int => $a['index']['byteStart'] <=> $b['index']['byteStart']);
     if ($facets !== []) {
         $post['facets'] = $facets;
     }
@@ -272,6 +273,32 @@ function blueskyLinkFacets(string $text): array
         $facets[] = [
             'index' => ['byteStart' => $offset, 'byteEnd' => $offset + strlen($url)],
             'features' => [['$type' => 'app.bsky.richtext.facet#link', 'uri' => $url]],
+        ];
+    }
+
+    return $facets;
+}
+
+/**
+ * Tag facets for the hashtags in the text, following Bluesky's own detection: a "#" at the start
+ * or after whitespace (so never inside a link), not followed by a digit, up to the next space.
+ * Trailing punctuation is not part of the tag ("#rss." tags "rss"). The facet covers the "#",
+ * but the tag itself is stored without it. Tags are limited to 64 characters and 640 bytes.
+ *
+ * @return list<array<string, mixed>>
+ */
+function blueskyTagFacets(string $text): array
+{
+    $facets = [];
+    preg_match_all('/(?<!\S)#([^\d\s]\S*)/u', $text, $matches, PREG_OFFSET_CAPTURE);
+    foreach ($matches[1] as [$tag, $tagOffset]) {
+        $tag = preg_replace('/\p{P}+\z/u', '', $tag) ?? '';
+        if ($tag === '' || blueskyLength($tag) > 64 || strlen($tag) > 640) {
+            continue;
+        }
+        $facets[] = [
+            'index' => ['byteStart' => $tagOffset - 1, 'byteEnd' => $tagOffset + strlen($tag)],
+            'features' => [['$type' => 'app.bsky.richtext.facet#tag', 'tag' => $tag]],
         ];
     }
 
